@@ -1,5 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.40';
-import { geocode, drivingRoute } from '../../shared/routing.ts';
+import { geocode, drivingRoute, simplifyLine } from '../../shared/routing.ts';
 
 // tripEstimate — REAL ROAD ROUTING (OSRM + OpenStreetMap). Returns real road
 // distance and travel time. Does NOT use generative AI to invent mileage.
@@ -30,6 +30,11 @@ export default async function(req) {
       notes: 'Real road route via OpenStreetMap/OSRM (driving profile). Not truck-restricted; verify commercial-vehicle restrictions independently.',
       is_truck_route: false,
       provider: 'OSRM',
+      // For the Trip Planner map only: the real route line ([lon, lat] pairs,
+      // downsampled so long routes stay a small payload) and both end points.
+      geometry: simplifyLine(route.geometry, 400),
+      origin_point: { lat: o.lat, lng: o.lon },
+      destination_point: { lat: d.lat, lng: d.lon },
     });
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });

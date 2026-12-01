@@ -54,6 +54,24 @@
     },
     "feasibility_note": {
       "type": "string"
+    },
+    "planned_departure": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Planned departure from pickup used by the itinerary (planning estimate)."
+    },
+    "estimated_arrival": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Planned arrival at delivery including HOS breaks/rests and fuel stops (planning estimate, not a RODS entry)."
+    },
+    "total_trip_hours": {
+      "type": "number",
+      "description": "Planned departure-to-arrival hours including stops."
+    },
+    "delivery_on_time": {
+      "type": "boolean",
+      "description": "Whether the planned arrival meets the delivery appointment. Absent when no appointment was set."
     }
   },
   "required": [

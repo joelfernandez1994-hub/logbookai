@@ -26,6 +26,18 @@ export async function geocode(place) {
   return { lat: parseFloat(arr[0].lat), lon: parseFloat(arr[0].lon) };
 }
 
+// Downsample a [lon,lat] route line to at most `maxPoints` (both ends kept) so
+// the Trip Planner map payload stays small on long routes. Mirrors
+// simplifyLine() in src/lib/tripItinerary.js, which is unit-tested.
+export function simplifyLine(coords: number[][], maxPoints = 400): number[][] {
+  const list = Array.isArray(coords) ? coords.filter((c) => Array.isArray(c) && c.length >= 2) : [];
+  if (list.length <= maxPoints) return list;
+  const step = (list.length - 1) / (maxPoints - 1);
+  const out: number[][] = [];
+  for (let i = 0; i < maxPoints; i++) out.push(list[Math.round(i * step)]);
+  return out;
+}
+
 // Reverse geocode {lat, lon} -> {city, state} (best-effort).
 export async function reverseGeocode(lat, lon) {
   const url = `${NOMINATIM}/reverse?format=json&lat=${lat}&lon=${lon}&zoom=10`;

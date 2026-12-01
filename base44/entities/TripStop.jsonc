@@ -35,13 +35,26 @@
     },
     "remark": {
       "type": "string"
+    },
+    "mile": {
+      "type": "number",
+      "description": "Planned route mile from pickup (planning estimate). Absent for a stop the driver added without a route position."
+    },
+    "duration_hours": {
+      "type": "number",
+      "description": "Planned dwell time at this stop (e.g. 0.5 break, 10 rest)."
+    },
+    "latitude": {
+      "type": "number",
+      "description": "Route-derived coordinates only (never fabricated). Absent when unresolved."
+    },
+    "longitude": {
+      "type": "number"
     }
   },
   "required": [
     "trip_id",
-    "stop_type",
-    "city",
-    "state"
+    "stop_type"
   ],
   "rls": {
     "read": {
