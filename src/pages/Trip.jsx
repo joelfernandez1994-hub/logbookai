@@ -211,7 +211,10 @@ function Trip({ onNewTrip }) {
     : { stops: [], departureRest };
   // Fuel range is a separate, non-HOS mileage heuristic — fills in fuel
   // opportunities on long stretches the break/rest cadence alone wouldn't cover.
-  const routeStops = (estimate && !estimate.error)
+  // Only once a plan is actually allowed: a hidden plan must not show a
+  // fuel-only list, which looks like a finished plan with no break or sleep
+  // stop (the HOS stops are empty while the plan is hidden).
+  const routeStops = (estimate && !estimate.error && planAllowed)
     ? withFuelOpportunities(routePlan.stops, estimate.miles, 500)
     : [];
 

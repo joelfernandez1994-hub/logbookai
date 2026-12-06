@@ -184,7 +184,7 @@
     "clock_driving11": "11-hour driving limit",
     "clock_cycle": "60/70-hour cycle",
     "assumptionOptInTitle": "See the stops for this trip",
-    "assumptionOptInBody": "Reachable stop suggestions need HOS verified as of now. You can still plan a hypothetical route based on a fresh, fully-rested day. It is labeled as an assumption and never states current driving eligibility.",
+    "assumptionOptInBody": "Your log isn't complete up to now (for example, a time gap), so LogbookAI can't use your real remaining hours. Tap below to plan this trip as if you start a fresh, fully-rested day: it shows your 30-minute break, sleep stop (10-hour rest), fuel stops and truck stops. Fix your log to plan with your real hours.",
     "assumptionOptInButton": "Plan from a fresh day (11 hr driving)",
     "assumptionPlanBanner": "Assumption plan — hypothetical only. This is not a statement of your current driving eligibility.",
     "assumptionUseLogOnly": "Use my logged HOS only",

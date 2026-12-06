@@ -184,7 +184,7 @@
     "clock_driving11": "Límite de 11 horas de conducción",
     "clock_cycle": "Ciclo de 60/70 horas",
     "assumptionOptInTitle": "Ver las paradas de este viaje",
-    "assumptionOptInBody": "Las sugerencias de paradas alcanzables requieren HOS verificado en este momento. Aún puede planificar una ruta hipotética basada en un día nuevo y completamente descansado. Se etiqueta como suposición y nunca indica elegibilidad de conducción actual.",
+    "assumptionOptInBody": "Su registro no está completo hasta ahora (por ejemplo, un hueco de tiempo), así que LogbookAI no puede usar sus horas restantes reales. Toque abajo para planificar este viaje como si empezara un día nuevo y descansado: muestra su descanso de 30 minutos, parada para dormir (descanso de 10 horas), paradas de combustible y paradas de camiones. Corrija su registro para planificar con sus horas reales.",
     "assumptionOptInButton": "Planificar desde un día nuevo (11 h de conducción)",
     "assumptionPlanBanner": "Plan supuesto — solo hipotético. No es una declaración de su elegibilidad de conducción actual.",
     "assumptionUseLogOnly": "Usar solo mis HOS registrados",
