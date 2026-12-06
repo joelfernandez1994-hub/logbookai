@@ -16,8 +16,8 @@ import {
   TRIP_HOS_STATE, PLAN_BASIS, resolveTripHosState, resolvePlanBasis,
   departureRestRequirement, planTripStopsGuarded, buildStopLookupRequest,
 } from '@/lib/tripStopPlanning';
-import { buildParkingHandoff } from '@/lib/parkingProvider';
-import { findTruckStopsNearStop, rankTruckStops, pickTopStopsForType, classifyFit, buildPlannedStopFromTruckStop } from '@/lib/truckStopProvider';
+import { buildParkingHandoff, buildMapsAreaSearch } from '@/lib/parkingProvider';
+import { findRouteTruckStops, pickStopOptions, pointAtRouteMile, classifyFit, buildPlannedStopFromTruckStop } from '@/lib/truckStopProvider';
 import { firstEventOfDay, loggedFuelStops, getFuelReceipts } from '@/lib/tripSync';
 import { resolvePreferredMph } from '@/lib/mileageSpeed';
 import DailyMilesCard from '@/components/DailyMilesCard';
@@ -28,7 +28,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import LocationInput from '@/components/LocationInput';
 import { Switch } from '@/components/ui/switch';
-import { Map, Clock, Check, X, Plus, MapPin, AlertTriangle, Sparkles, Moon, RefreshCw, Coffee, BedDouble, Fuel, Truck, Trash2, FolderOpen, Play, Flag, FilePlus } from 'lucide-react';
+import { Map, Clock, Check, X, Plus, MapPin, AlertTriangle, Sparkles, Moon, RefreshCw, Coffee, BedDouble, Fuel, Trash2, FolderOpen, Play, Flag, FilePlus } from 'lucide-react';
 
 // Always render durations as X hr YY min — never raw floating point.
 const fmtHM = (h) => {
@@ -246,17 +246,10 @@ function Trip({ onNewTrip }) {
         } else {
           lookupFailed = true;
         }
-        // Truck-stop discovery is a SEPARATE lookup from the HOS-derived point
-        // above: it asks a supported public POI source (OpenStreetMap/Overpass,
-        // via truckStopSearch) what real, named truck stops exist near that
-        // point. A failure here must never block the HOS stop suggestion
-        // itself — it only means no truck-stop options are shown for it.
-        let truckStops = [];
-        try {
-          const ts = await findTruckStopsNearStop({ origin: originStr, destination: destStr, targetMiles: stop.mile });
-          truckStops = rankTruckStops(ts?.pois || []);
-        } catch (e) { truckStops = []; }
-        out.push({ ...stop, city, state, verified, lat, lng, truckStops, lookupFailed });
+        // Truck-stop options come from ONE route-wide lookup (routeTruckStops
+        // below), not a lookup per stop — per-stop calls overloaded the free
+        // public map servers and drivers saw no options at all.
+        out.push({ ...stop, city, state, verified, lat, lng, lookupFailed });
       }
       if (!cancelled) { setResolvedStops(out); setResolvingStops(false); }
     }
@@ -265,6 +258,23 @@ function Trip({ onNewTrip }) {
   }, [estimate?.miles, planBasis, routeStops.length, resolveNonce, pickup.city, pickup.state, delivery.city, delivery.state]);
 
   const displayStops = resolvedStops.length === routeStops.length ? resolvedStops : routeStops;
+
+  // Real truck stops along the WHOLE route, found once per route: the built-in
+  // list of US truck stops (Pilot/Flying J, Love's, TA/Petro, ...) first —
+  // instant and offline — with a live OpenStreetMap search only as fallback.
+  // Each HOS stop then shows the options in the miles BEFORE its limit point.
+  const [routeTruckStops, setRouteTruckStops] = useState({ status: 'idle', pois: [], error: null });
+  const [truckStopNonce, setTruckStopNonce] = useState(0);
+  const routeGeometry = Array.isArray(estimate?.geometry) && estimate.geometry.length >= 2 ? estimate.geometry : null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!routeGeometry) { setRouteTruckStops({ status: 'idle', pois: [], error: null }); return undefined; }
+    setRouteTruckStops((s) => ({ ...s, status: 'loading', error: null }));
+    findRouteTruckStops(routeGeometry).then((res) => {
+      if (!cancelled) setRouteTruckStops({ status: res.error ? 'error' : 'ready', pois: res.pois || [], error: res.error });
+    });
+    return () => { cancelled = true; };
+  }, [routeGeometry, truckStopNonce]);
 
   // Timed itinerary + delivery appointment check (tripItinerary.js). Uses the
   // same planning mph the HOS stop miles were computed with.
@@ -723,26 +733,30 @@ function Trip({ onNewTrip }) {
               const locationLabel = stop.verified && stop.city
                 ? `${stop.city}${stop.state ? `, ${stop.state}` : ''}`
                 : t('trip.approxMileOnly', { mile: Math.round(stop.mile) });
-              // Truck-stop discovery is a SEPARATE concern from the HOS stop
-              // decision above: LogbookAI already decided WHEN/roughly WHERE via
-              // planTripStops(); topStops only shows REAL, route-derived truck
-              // stops from a supported public POI source (OpenStreetMap/
-              // Overpass) near that point, ranked by route proximity/detour —
-              // never by chain preference. "Check Parking" hands the driver to
-              // Trucker Path for a LIVE parking check at the best real stop
-              // found (or the HOS point itself if no named stop was found yet);
-              // LogbookAI itself never shows a live parking number.
-              const topStops = pickTopStopsForType(stop.truckStops || [], stop.type, 3);
-              const parkingTarget = topStops[0] || (stop.lat != null && stop.lng != null ? stop : null);
-              const parkingHandoff = parkingTarget ? buildParkingHandoff(parkingTarget) : null;
+              // HOS (planTripStops) already decided WHEN/roughly WHERE the stop
+              // is needed. topStops are REAL truck stops from the route-wide
+              // lookup, only in the miles BEFORE that limit point so the driver
+              // reaches one before the clock runs out. "Map" opens the exact
+              // place in Google Maps. LogbookAI never shows live parking counts.
+              const topStops = pickStopOptions(routeTruckStops.pois, stop);
+              const isSleep = stop.type === 'rest' || stop.type === 'restart';
+              const stopPoint = (stop.verified && Number.isFinite(stop.lat) && Number.isFinite(stop.lng))
+                ? { lat: stop.lat, lng: stop.lng }
+                : (routeGeometry ? pointAtRouteMile(routeGeometry, stop.mile) : null);
+              const areaSearchUrl = buildMapsAreaSearch(stopPoint);
               const showTruckStops = stop.type === 'break' || stop.type === 'rest' || stop.type === 'restart' || stop.type === 'fuel';
               return (
-                <div key={i} className="rounded-lg border border-border bg-accent/30 p-2.5 text-xs">
+                <div key={i} className={`rounded-lg border p-2.5 text-xs ${isSleep ? 'border-violet-500/50 bg-violet-500/10' : 'border-border bg-accent/30'}`} data-testid={isSleep ? 'trip-sleep-stop' : undefined}>
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-start gap-2">
-                      <Icon className="w-4 h-4 mt-0.5 shrink-0 text-muted-foreground" />
+                      <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${isSleep ? 'text-violet-500' : 'text-muted-foreground'}`} />
                       <div>
-                        <div className="font-medium text-card-foreground">{meta.label} — {t('trip.nearLocation', { location: locationLabel })}</div>
+                        <div className="font-medium text-card-foreground">
+                          {isSleep ? t('trip.sleepStopTitle', { label: meta.label }) : meta.label} — {t('trip.nearLocation', { location: locationLabel })}
+                        </div>
+                        <div className={isSleep ? 'font-medium text-violet-600 dark:text-violet-300' : 'text-muted-foreground'}>
+                          {t('trip.stopByMile', { mile: Math.round(stop.mile), time: fmtHM(stop.mile / mph) })}
+                        </div>
                         <div className="text-muted-foreground">{stop.reason}</div>
                       </div>
                     </div>
@@ -756,43 +770,53 @@ function Trip({ onNewTrip }) {
                     </div>
                   )}
                   {showTruckStops && (
-                    <div className="mt-2 pt-2 border-t border-border/60">
-                      {topStops.length > 0 ? (
+                    <div className="mt-2 pt-2 border-t border-border/60" data-testid="trip-truck-stop-options">
+                      {routeTruckStops.status === 'loading' ? (
+                        <div className="text-[10px] text-muted-foreground flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> {t('trip.findingTruckStops')}</div>
+                      ) : topStops.length > 0 ? (
                         <>
-                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">{t('trip.suggestedTruckStops')}</div>
+                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">{t('trip.truckStopsBeforeThisPoint')}</div>
                           <div className="space-y-1.5">
                             {topStops.map((poi, j) => {
                               const fit = classifyFit(poi);
+                              const maps = buildParkingHandoff(poi, 'googleMaps');
+                              const where = [poi.city, poi.state].filter(Boolean).join(', ');
                               return (
-                                <div key={poi.osm_id ?? j} className="flex items-center justify-between gap-2 rounded-md bg-card border border-border/60 p-1.5">
-                                  <div>
-                                    <div className="font-medium text-card-foreground">{poi.name}</div>
+                                <div key={`${poi.name}-${poi.lat}-${j}`} className="flex items-center justify-between gap-2 rounded-md bg-card border border-border/60 p-1.5">
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-card-foreground truncate">{poi.name}{where ? ` · ${where}` : ''}</div>
                                     <div className="text-[10px] text-muted-foreground">
-                                      {t('trip.milesOffRoute', { miles: Number.isFinite(poi.off_route_mi) ? poi.off_route_mi.toFixed(1) : '?' })}
+                                      {t('trip.truckStopBeforeDistance', { before: Math.round(poi.before_stop_mi), off: Number.isFinite(poi.off_route_mi) ? poi.off_route_mi.toFixed(1) : '?' })}
                                       {fit.tenHourRest ? ` · ${t('trip.goodForOvernight')}` : (fit.fuelPlusBreak ? ` · ${t('trip.goodForFuelBreak')}` : '')}
                                     </div>
                                   </div>
-                                  <Button size="sm" variant="outline" className="h-6 px-2 text-[10px] shrink-0" onClick={() => addTruckStopToPlan(stop, poi)}>
-                                    {t('trip.addToTrip')}
-                                  </Button>
+                                  <div className="flex gap-1 shrink-0">
+                                    {maps && (
+                                      <a href={maps.appUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border text-[10px] font-medium text-card-foreground hover:bg-accent">
+                                        <MapPin className="w-3 h-3" /> {t('trip.openInMaps')}
+                                      </a>
+                                    )}
+                                    <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addTruckStopToPlan(stop, poi)}>
+                                      {t('trip.addToTrip')}
+                                    </Button>
+                                  </div>
                                 </div>
                               );
                             })}
                           </div>
                         </>
                       ) : (
-                        <div className="text-[10px] text-muted-foreground italic">{t('trip.noTruckStopsFound')}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-[10px] text-muted-foreground italic">
+                            {routeTruckStops.status === 'error' ? t('trip.truckStopsUnavailable') : t('trip.noTruckStopsInWindow', { miles: 80 })}
+                          </div>
+                          {areaSearchUrl && (
+                            <a href={areaSearchUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border text-[10px] font-medium text-card-foreground hover:bg-accent shrink-0">
+                              <MapPin className="w-3 h-3" /> {t('trip.searchTruckStopsHere')}
+                            </a>
+                          )}
+                        </div>
                       )}
-                      <div className="flex items-center justify-between gap-2 mt-2">
-                        <div className="text-[10px] text-muted-foreground">{t('trip.parkingAvailabilityCheck')}</div>
-                        {parkingHandoff ? (
-                          <a href={parkingHandoff.appUrl} className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border text-[10px] font-medium text-card-foreground hover:bg-accent shrink-0">
-                            <Truck className="w-3 h-3" /> {t('trip.checkParking')}
-                          </a>
-                        ) : (
-                          <div className="text-[10px] text-muted-foreground italic shrink-0">{t('trip.parkingLocationPending')}</div>
-                        )}
-                      </div>
                     </div>
                   )}
                 </div>
@@ -804,7 +828,12 @@ function Trip({ onNewTrip }) {
               <RefreshCw className="w-3.5 h-3.5 mr-1" /> {t('trip.retryLocations')}
             </Button>
           )}
-          <p className="text-[10px] text-muted-foreground mt-2">{t('trip.truckerPathRequiresApp')}</p>
+          {routeTruckStops.status === 'error' && (
+            <Button size="sm" variant="outline" className="w-full mt-2" onClick={() => setTruckStopNonce((n) => n + 1)}>
+              <RefreshCw className="w-3.5 h-3.5 mr-1" /> {t('trip.retryTruckStops')}
+            </Button>
+          )}
+          <p className="text-[10px] text-muted-foreground mt-2">{t('trip.truckStopsSourceNote')}</p>
         </div>
       )}
 

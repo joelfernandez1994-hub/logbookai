@@ -45,7 +45,31 @@ const truckerPath = {
   },
 };
 
-const PROVIDERS = { truckerPath };
+// Google Maps: a plain https link (opens the Maps app on phones, the website
+// elsewhere). Coordinates must be real (a truck stop from OpenStreetMap or a
+// route-derived point) — never fabricated. Used for "open this stop in Maps".
+const googleMaps = {
+  id: 'googleMaps',
+  label: 'Google Maps',
+  buildHandoffUrl(stop) {
+    const { lat, lng } = stop || {};
+    if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    return `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)}%2C${lng.toFixed(6)}`;
+  },
+  webFallbackUrl(stop) {
+    return this.buildHandoffUrl(stop);
+  },
+};
+
+const PROVIDERS = { truckerPath, googleMaps };
+
+// "Find truck stops near here" — a Google Maps search around a real
+// route-derived point, for when no named truck stop was found nearby.
+export function buildMapsAreaSearch(point, query = 'truck stop') {
+  const { lat, lng } = point || {};
+  if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return `https://www.google.com/maps/search/${encodeURIComponent(query).replace(/%20/g, '+')}/@${lat.toFixed(5)},${lng.toFixed(5)},11z`;
+}
 
 export function getParkingProvider(id = 'truckerPath') {
   return PROVIDERS[id] || null;
