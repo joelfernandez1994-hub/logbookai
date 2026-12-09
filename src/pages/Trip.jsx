@@ -6,7 +6,7 @@ import { computeHOS, fmtDur, fmtClock, dateKeyInTz } from '@/lib/hosEngine';
 import { whatCanIDo } from '@/lib/logAssistant';
 import { truckEtaHours, speedProfileLabel } from '@/lib/proposalValidation';
 import { limitingClock, maxDriveMiles, buildComplianceEdits, withFuelOpportunities, planningMph, FRESH_TRIP_HOS_BASIS, normalizeBreakAfterHours } from '@/lib/complianceStop';
-import { insertEventsBatch } from '@/lib/timelineWriter';
+import { insertEventsBatch, applyTimelineOps } from '@/lib/timelineWriter';
 import { buildTripLogEvents, overlappingEvents } from '@/lib/tripLogbook';
 import LiveTripCard from '@/components/trip/LiveTripCard';
 import TripLogbookCard from '@/components/trip/TripLogbookCard';
@@ -587,7 +587,34 @@ function Trip({ onNewTrip }) {
   const logbookPlan = logbook && itinerary
     ? buildTripLogEvents({ itinerary, leftAt: logbookLeftAtDate, tz, pickup, delivery, plannedStops: logbookPlaces, tripId: logbook.tripId })
     : null;
-  const logbookOverlaps = logbookPlan ? overlappingEvents(events, logbookPlan.startAt, logbookPlan.endAt, now) : [];
+  // The page's timeline only holds entries up to now, so a trip's later
+  // (future) entries from an earlier add would be invisible to the writer and
+  // stay overlapping. Load the stored records for the trip's days (and the day
+  // before, for an entry crossing midnight) so overlaps are resolved properly.
+  const logbookDayKeys = logbookPlan?.startAt
+    ? [...new Set([dateKeyInTz(new Date(logbookPlan.startAt.getTime() - 24 * 3600000), tz), ...logbookPlan.days])]
+    : [];
+  const logbookDaysSig = logbookDayKeys.join(',');
+  const [logbookStored, setLogbookStored] = useState([]);
+  const loadStoredForDays = async (days) => {
+    const out = [];
+    for (const d of days) {
+      try { out.push(...((await base44.entities.DutyStatusEvent.filter({ log_date: d })) || [])); } catch { /* best effort */ }
+    }
+    return out;
+  };
+  useEffect(() => {
+    let cancelled = false;
+    if (!logbookDaysSig) { setLogbookStored([]); return undefined; }
+    loadStoredForDays(logbookDaysSig.split(',')).then((rows) => { if (!cancelled) setLogbookStored(rows); });
+    return () => { cancelled = true; };
+  }, [logbookDaysSig, logbookDone]);
+  const mergeEvents = (a, b) => {
+    const byId = new globalThis.Map();
+    for (const e of [...(a || []), ...(b || [])]) if (e && e.id && !byId.has(e.id)) byId.set(e.id, e);
+    return [...byId.values()];
+  };
+  const logbookOverlaps = logbookPlan ? overlappingEvents(mergeEvents(events, logbookStored), logbookPlan.startAt, logbookPlan.endAt, now) : [];
   // The logbook records what happened: the departure must be now or earlier
   // (one minute of grace for the clock ticking while the card is open).
   const logbookStartsInFuture = !!logbookPlan?.startAt && logbookPlan.startAt.getTime() > now.getTime() + 60000;
@@ -605,7 +632,24 @@ function Trip({ onNewTrip }) {
         already = (Array.isArray(found) ? found : found?.items || []).length > 0;
       } catch { /* best-effort; the writer also skips exact duplicates */ }
       if (!already) {
-        const res = await insertEventsBatch(events, logbookPlan.events, {
+        // Fresh read of the stored records for these days, merged with the
+        // canonical timeline, so the engine sees every entry it may overlap.
+        let allEvents = mergeEvents(events, await loadStoredForDays(logbookDayKeys));
+        // Re-adding the SAME saved trip replaces its earlier entries (tagged
+        // trip:<id>:…) in full instead of leaving trimmed leftovers. Unsaved
+        // plans have no id to match, so nothing else is ever removed here.
+        if (logbook.tripId) {
+          const prefix = `trip:${logbook.tripId}:`;
+          const stale = allEvents.filter((e) => String(e.proposal_id || '').startsWith(prefix) && e.proposal_id !== logbookPlan.proposalId);
+          if (stale.length) {
+            await applyTimelineOps({ creates: [], updates: [], deletes: stale.map((e) => e.id) }, allEvents, {
+              editedBy: profile?.legal_name, reason: 'Trip re-added to logbook',
+            });
+            const staleIds = new Set(stale.map((e) => e.id));
+            allEvents = allEvents.filter((e) => !staleIds.has(e.id));
+          }
+        }
+        const res = await insertEventsBatch(allEvents, logbookPlan.events, {
           carrierName: carrier?.carrier_name,
           methodOfCreation: 'Manual',
           editedBy: profile?.legal_name,
