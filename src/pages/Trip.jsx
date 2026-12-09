@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useDriverData } from '@/hooks/useDriverData';
@@ -492,30 +492,51 @@ function Trip({ onNewTrip }) {
     return () => { cancelled = true; };
   }, [activeTrip?.id]);
 
-  // Start Trip: one active trip at a time. Makes sure the trip has a saved
-  // route line so live progress works (older saved trips are re-routed once).
+  // The saved route line a trip needs for live progress. Uses the route on
+  // screen when it is this trip, else routes the trip once. {} when unknown.
+  const routePatchFor = async (trip) => {
+    /** @type {Record<string, any>} */
+    const patch = {};
+    if (trip.route_geometry_json) return patch;
+    if (editingTripId === trip.id && routeGeometry) {
+      patch.route_geometry_json = JSON.stringify(routeGeometry);
+      return patch;
+    }
+    try {
+      const res = await base44.functions.invoke('tripEstimate', {
+        origin: `${trip.pickup_city}, ${trip.pickup_state}`,
+        destination: `${trip.delivery_city}, ${trip.delivery_state}`,
+      });
+      const est = res?.data;
+      if (Array.isArray(est?.geometry) && est.geometry.length >= 2) patch.route_geometry_json = JSON.stringify(est.geometry);
+      if (Number.isFinite(est?.destination_point?.lat)) { patch.destination_lat = est.destination_point.lat; patch.destination_lng = est.destination_point.lng; }
+      if (!trip.mileage && Number.isFinite(est?.miles)) patch.mileage = est.miles;
+    } catch { /* progress card explains a missing route */ }
+    return patch;
+  };
+
+  // A trip that was started before routes were saved (or whose routing
+  // failed at start) gets its route once, automatically.
+  const routeFixTried = useRef(null);
+  useEffect(() => {
+    if (!activeTrip || activeTrip.route_geometry_json || routeFixTried.current === activeTrip.id) return;
+    routeFixTried.current = activeTrip.id;
+    (async () => {
+      const patch = await routePatchFor(activeTrip);
+      if (patch.route_geometry_json) {
+        await base44.entities.Trip.update(activeTrip.id, patch);
+        loadTrips();
+      }
+    })();
+  }, [activeTrip?.id, activeTrip?.route_geometry_json]);
+
+  // Start Trip: one active trip at a time, with a saved route line so live
+  // progress works.
   const startTrip = async (trip) => {
     if (activeTrip && activeTrip.id !== trip.id) { window.alert(t('trip.startTripOnlyOne')); return; }
     setBusyTripId(trip.id);
     try {
-      /** @type {Record<string, any>} */
-      const patch = { status: 'active', started_at: new Date().toISOString() };
-      if (!trip.route_geometry_json) {
-        if (editingTripId === trip.id && routeGeometry) {
-          patch.route_geometry_json = JSON.stringify(routeGeometry);
-        } else {
-          try {
-            const res = await base44.functions.invoke('tripEstimate', {
-              origin: `${trip.pickup_city}, ${trip.pickup_state}`,
-              destination: `${trip.delivery_city}, ${trip.delivery_state}`,
-            });
-            const est = res?.data;
-            if (Array.isArray(est?.geometry) && est.geometry.length >= 2) patch.route_geometry_json = JSON.stringify(est.geometry);
-            if (Number.isFinite(est?.destination_point?.lat)) { patch.destination_lat = est.destination_point.lat; patch.destination_lng = est.destination_point.lng; }
-            if (!trip.mileage && Number.isFinite(est?.miles)) patch.mileage = est.miles;
-          } catch { /* progress card explains a missing route; the trip still starts */ }
-        }
-      }
+      const patch = { status: 'active', started_at: new Date().toISOString(), ...(await routePatchFor(trip)) };
       await base44.entities.Trip.update(trip.id, patch);
     } finally { setBusyTripId(null); }
     await loadTrips();

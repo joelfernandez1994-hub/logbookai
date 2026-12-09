@@ -28,6 +28,18 @@ describe('break time chosen by the driver', () => {
     const sleep = stops.find((s) => s.type === 'rest');
     expect(sleep.mile).toBeCloseTo(11 * 55, 0);
   });
+  it('drops a chosen break that would fall just before the sleep stop (no break 1 hr before a 10-hour rest)', () => {
+    const stops = plan(5);
+    // 5 h break at ~275, the next one would be at ~550 — only 55 mi before the
+    // 11-hour sleep stop at ~605, and legally not needed (6 h since the break).
+    expect(stops.map((s) => s.type)).toEqual(['break', 'rest']);
+    expect(stops.some((s) => s.type === 'break' && s.mile > 500 && s.mile < 605)).toBe(false);
+  });
+  it('never drops the LEGAL break: an 8-hour budget reached before the rest still gets its break', () => {
+    // 4 h choice: breaks at 4 h and 8 h; the 8 h one is 3 h before the 11 h rest, so it stays.
+    const stops = plan(4);
+    expect(stops.filter((s) => s.type === 'break').map((s) => Math.round(s.mile / 55))).toEqual([4, 8]);
+  });
   it('a 6-hour choice also works, and nothing above the legal 8 hours is allowed', () => {
     expect(plan(6)[0].mile).toBeCloseTo(6 * 55, 0);
     expect(normalizeBreakAfterHours(10)).toBe(8);

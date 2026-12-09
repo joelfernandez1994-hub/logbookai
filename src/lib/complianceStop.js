@@ -141,6 +141,9 @@ export function normalizeBreakAfterHours(value) {
   return Math.min(8, Math.max(1, n));
 }
 
+// Hours of driving before a rest within which a preferred break is dropped.
+export const SKIP_BREAK_BEFORE_REST_H = 2;
+
 export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops = 12, breakAfterHours = 8 } = {}) {
   const mph = planningMph(profileId);
   if (!(mph > 0) || !(totalMiles > 0) || !hos) return [];
@@ -156,6 +159,9 @@ export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops 
   // driver's chosen break point too (8h legal budget minus what remains).
   const legalBeforeBreakH = (hos.break30?.remainingBeforeBreakMs ?? 0) / H;
   let milesToBreak = Math.max(0, legalBeforeBreakH - (8 - breakAfter)) * mph;
+  // The LEGAL 8-hour budget, tracked separately so an early (preferred) break
+  // can be dropped when it would fall just before a 10-hour rest anyway.
+  let legalMilesToBreak = Math.max(0, legalBeforeBreakH) * mph;
   let driveRemaining = (hos.driving?.drivingRemainingMs ?? 0) / H;
   let windowRemaining = (hos.window14?.remainingMs ?? 0) / H;
   let cycleRemaining = Number.isFinite(hos.cycle?.cycleRemainingHours) ? hos.cycle.cycleRemainingHours : null;
@@ -163,12 +169,23 @@ export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops 
   const stops = [];
   for (let i = 0; i < maxStops && milesCovered < totalMiles - 0.5; i++) {
     const remainingTripMiles = totalMiles - milesCovered;
-    const candidates = [
-      { type: 'break', miles: milesToBreak, reason: breakReason },
+    const restCandidates = [
       { type: 'rest', miles: driveRemaining * mph, reason: '11-hour driving limit' },
       { type: 'rest', miles: windowRemaining * mph, reason: '14-hour window' },
     ];
-    if (cycleRemaining != null) candidates.push({ type: 'restart', miles: cycleRemaining * mph, reason: `${fullCycle}-hour cycle limit` });
+    if (cycleRemaining != null) restCandidates.push({ type: 'restart', miles: cycleRemaining * mph, reason: `${fullCycle}-hour cycle limit` });
+    const restAt = Math.min(...restCandidates.map((c) => c.miles).filter(Number.isFinite));
+    // A preferred break less than SKIP_BREAK_BEFORE_REST_H of driving before a
+    // rest is pointless (the rest comes right after); skip it when the legal
+    // 8-hour budget still reaches that rest. The legal break is never skipped.
+    const pointlessBreak = preferred
+      && milesToBreak < restAt
+      && restAt - milesToBreak <= SKIP_BREAK_BEFORE_REST_H * mph
+      && legalMilesToBreak >= restAt;
+    const candidates = [
+      ...(pointlessBreak ? [] : [{ type: 'break', miles: milesToBreak, reason: breakReason }]),
+      ...restCandidates,
+    ];
 
     const next = candidates
       .filter((c) => Number.isFinite(c.miles) && c.miles >= 0)
@@ -183,6 +200,7 @@ export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops 
     if (next.type === 'break') {
       stops.push({ type: 'break', mile: stopAtMile, durationHours: 0.5, reason: next.reason });
       milesToBreak = breakAfter * mph; // qualifying break satisfied — the break budget resets
+      legalMilesToBreak = 8 * mph;
       driveRemaining -= hoursDriven;
       windowRemaining -= hoursDriven + 0.5; // the window keeps running during the break itself
       if (cycleRemaining != null) cycleRemaining -= hoursDriven;
@@ -191,12 +209,14 @@ export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops 
       driveRemaining = 11;
       windowRemaining = 14;
       milesToBreak = breakAfter * mph;
+      legalMilesToBreak = 8 * mph;
       if (cycleRemaining != null) cycleRemaining -= hoursDriven;
     } else {
       stops.push({ type: 'restart', mile: stopAtMile, durationHours: 34, reason: next.reason });
       driveRemaining = 11;
       windowRemaining = 14;
       milesToBreak = breakAfter * mph;
+      legalMilesToBreak = 8 * mph;
       cycleRemaining = fullCycle;
     }
   }
