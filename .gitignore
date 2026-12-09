@@ -17,8 +17,7 @@ dist-ssr
 *.local
 
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode/
 .idea
 .DS_Store
 *.suo
@@ -30,3 +29,7 @@ dist-ssr
 .env
 .vite
 base44/.app.jsonc
+
+# Local-only files (not part of the app)
+.vitest.local.config.mjs
+LogbookAI_Weakness_Report.pdf
