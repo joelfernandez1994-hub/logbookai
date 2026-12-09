@@ -5,7 +5,11 @@ import { useDriverData } from '@/hooks/useDriverData';
 import { computeHOS, fmtDur, fmtClock, dateKeyInTz } from '@/lib/hosEngine';
 import { whatCanIDo } from '@/lib/logAssistant';
 import { truckEtaHours, speedProfileLabel } from '@/lib/proposalValidation';
-import { limitingClock, maxDriveMiles, buildComplianceEdits, withFuelOpportunities, planningMph, FRESH_TRIP_HOS_BASIS } from '@/lib/complianceStop';
+import { limitingClock, maxDriveMiles, buildComplianceEdits, withFuelOpportunities, planningMph, FRESH_TRIP_HOS_BASIS, normalizeBreakAfterHours } from '@/lib/complianceStop';
+import { insertEventsBatch } from '@/lib/timelineWriter';
+import { buildTripLogEvents, overlappingEvents } from '@/lib/tripLogbook';
+import LiveTripCard from '@/components/trip/LiveTripCard';
+import TripLogbookCard from '@/components/trip/TripLogbookCard';
 import {
   zonedInputToDate, dateToZonedInput, resolveDeparture, projectHosAtDeparture, buildItinerary,
   checkDeliveryAppointment, buildTripStopRecords, tripStopRecordsToPlanned, nextTripStatus,
@@ -28,7 +32,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import LocationInput from '@/components/LocationInput';
 import { Switch } from '@/components/ui/switch';
-import { Map, Clock, Check, X, Plus, MapPin, AlertTriangle, Sparkles, Moon, RefreshCw, Coffee, BedDouble, Fuel, Trash2, FolderOpen, Play, Flag, FilePlus } from 'lucide-react';
+import { Map, Clock, Check, Plus, MapPin, AlertTriangle, Sparkles, Moon, RefreshCw, Coffee, BedDouble, Fuel, Trash2, FolderOpen, Play, Flag, FilePlus, BookOpen } from 'lucide-react';
+
+const BREAK_AFTER_KEY = 'logbook_break_after_hours';
+const readBreakAfter = () => {
+  try { return normalizeBreakAfterHours(localStorage.getItem(BREAK_AFTER_KEY)); } catch { return 8; }
+};
 
 // Always render durations as X hr YY min — never raw floating point.
 const fmtHM = (h) => {
@@ -79,8 +88,18 @@ function Trip({ onNewTrip }) {
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null); // 'saved' | 'error' | null
   const [busyTripId, setBusyTripId] = useState(null);
+  // Driver's chosen 30-minute break point (hours of driving, max 8 by rule).
+  const [breakAfterHours, setBreakAfterHours] = useState(readBreakAfter);
+  useEffect(() => { try { localStorage.setItem(BREAK_AFTER_KEY, String(breakAfterHours)); } catch { /* storage blocked */ } }, [breakAfterHours]);
+  // "Add to my logbook" flow (see TripLogbookCard).
+  const [logbook, setLogbook] = useState(null); // { tripId, leftAt, alreadyLoggedAt } | null
+  const [logbookAdding, setLogbookAdding] = useState(false);
+  const [logbookDone, setLogbookDone] = useState(false);
+  const [logbookError, setLogbookError] = useState(null);
+  // Planned stops of the ACTIVE trip, for live progress.
+  const [activeTripStops, setActiveTripStops] = useState([]);
 
-  const tz = carrier?.home_terminal_timezone || 'America/Chicago';
+  const tz =carrier?.home_terminal_timezone || 'America/Chicago';
   const cycleType = carrier?.hos_cycle || '70_8';
   const speedProfile = profile?.trip_planning_speed_profile || 'conservative';
   const now = new Date();
@@ -180,7 +199,10 @@ function Trip({ onNewTrip }) {
     // must not silently make every trip "not achievable" (null <= x is false).
     const cycleOk = cycleRemaining == null || neededHours <= cycleRemaining;
     const achievable = neededHours <= drivingRemaining && neededHours <= windowRemaining && cycleOk;
-    return { neededHours, drivingRemaining, windowRemaining, cycleRemaining, achievable };
+    // A long trip that needs a rest on the way is normal, not an error: say
+    // which rest it needs (34-hour restart when the cycle is the limit).
+    const needsRestart = !cycleOk;
+    return { neededHours, drivingRemaining, windowRemaining, cycleRemaining, achievable, needsRestart };
   };
   const feasibility = checkFeasibility();
 
@@ -207,7 +229,7 @@ function Trip({ onNewTrip }) {
   // that becomes an explicit "rest required before departure" state, never a
   // zero-distance lookup against the complianceStop API.
   const routePlan = (estimate && !estimate.error && planAllowed && departureBasis)
-    ? planTripStopsGuarded({ hos: departureBasis, profileId: speedProfile, cycleType, totalMiles: estimate.miles })
+    ? planTripStopsGuarded({ hos: departureBasis, profileId: speedProfile, cycleType, totalMiles: estimate.miles, breakAfterHours })
     : { stops: [], departureRest };
   // Fuel range is a separate, non-HOS mileage heuristic — fills in fuel
   // opportunities on long stretches the break/rest cadence alone wouldn't cover.
@@ -399,7 +421,11 @@ function Trip({ onNewTrip }) {
         mileage: estimate?.miles, estimated_travel_hours: estimate?.hours,
         estimated_route: estimate?.notes || '',
         is_achievable: feasibility?.achievable,
-        feasibility_note: feasibility ? (feasibility.achievable ? 'Likely achievable under current HOS.' : `Not achievable. Limiting clock: ${feasibility.neededHours > feasibility.drivingRemaining ? '11-hour driving' : feasibility.neededHours > feasibility.windowRemaining ? '14-hour window' : 'cycle'}.`) : '',
+        feasibility_note: feasibility ? (feasibility.achievable ? 'Likely achievable under current HOS.' : `Needs a ${feasibility.needsRestart ? '34-hour restart' : '10-hour rest'} on the way. Limiting clock: ${feasibility.neededHours > feasibility.drivingRemaining ? '11-hour driving' : feasibility.neededHours > feasibility.windowRemaining ? '14-hour window' : 'cycle'}.`) : '',
+        break_after_hours: breakAfterHours,
+        ...(routeGeometry ? { route_geometry_json: JSON.stringify(routeGeometry) } : {}),
+        ...(Number.isFinite(estimate?.destination_point?.lat) && Number.isFinite(estimate?.destination_point?.lng)
+          ? { destination_lat: estimate.destination_point.lat, destination_lng: estimate.destination_point.lng } : {}),
         planned_departure: itinerary ? itinerary.departAt.toISOString() : null,
         estimated_arrival: itinerary ? itinerary.arriveAt.toISOString() : null,
         total_trip_hours: itinerary ? Math.round(itinerary.totalHours * 100) / 100 : null,
@@ -446,6 +472,7 @@ function Trip({ onNewTrip }) {
       setStopsTouched(true);
       setStops(tripStopRecordsToPlanned(rows || []));
       setEditingTripId(trip.id); setSaveStatus(null);
+      if (Number.isFinite(trip.break_after_hours)) setBreakAfterHours(normalizeBreakAfterHours(trip.break_after_hours));
       window.scrollTo({ top: 0, behavior: 'smooth' });
       if (from.city && to.city) await estimateRoute(from, to);
     } finally {
@@ -453,12 +480,124 @@ function Trip({ onNewTrip }) {
     }
   };
 
-  const advanceTripStatus = async (trip) => {
-    const next = nextTripStatus(trip.status);
-    if (!next) return;
+  const activeTrip = trips.find((tr) => tr.status === 'active') || null;
+
+  // Planned stops of the active trip (for the live progress card).
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeTrip?.id) { setActiveTripStops([]); return undefined; }
+    base44.entities.TripStop.filter({ trip_id: activeTrip.id })
+      .then((rows) => { if (!cancelled) setActiveTripStops(rows || []); })
+      .catch(() => { if (!cancelled) setActiveTripStops([]); });
+    return () => { cancelled = true; };
+  }, [activeTrip?.id]);
+
+  // Start Trip: one active trip at a time. Makes sure the trip has a saved
+  // route line so live progress works (older saved trips are re-routed once).
+  const startTrip = async (trip) => {
+    if (activeTrip && activeTrip.id !== trip.id) { window.alert(t('trip.startTripOnlyOne')); return; }
     setBusyTripId(trip.id);
-    try { await base44.entities.Trip.update(trip.id, { status: next }); } finally { setBusyTripId(null); }
+    try {
+      /** @type {Record<string, any>} */
+      const patch = { status: 'active', started_at: new Date().toISOString() };
+      if (!trip.route_geometry_json) {
+        if (editingTripId === trip.id && routeGeometry) {
+          patch.route_geometry_json = JSON.stringify(routeGeometry);
+        } else {
+          try {
+            const res = await base44.functions.invoke('tripEstimate', {
+              origin: `${trip.pickup_city}, ${trip.pickup_state}`,
+              destination: `${trip.delivery_city}, ${trip.delivery_state}`,
+            });
+            const est = res?.data;
+            if (Array.isArray(est?.geometry) && est.geometry.length >= 2) patch.route_geometry_json = JSON.stringify(est.geometry);
+            if (Number.isFinite(est?.destination_point?.lat)) { patch.destination_lat = est.destination_point.lat; patch.destination_lng = est.destination_point.lng; }
+            if (!trip.mileage && Number.isFinite(est?.miles)) patch.mileage = est.miles;
+          } catch { /* progress card explains a missing route; the trip still starts */ }
+        }
+      }
+      await base44.entities.Trip.update(trip.id, patch);
+    } finally { setBusyTripId(null); }
+    await loadTrips();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const completeTrip = async (trip) => {
+    setBusyTripId(trip.id);
+    try { await base44.entities.Trip.update(trip.id, { status: 'completed', completed_at: new Date().toISOString() }); } finally { setBusyTripId(null); }
     loadTrips();
+  };
+
+  // "Add to my logbook": load the saved trip (re-plans it with the current
+  // break choice), then show the review card with "I left at" prefilled.
+  const openLogbook = async (trip) => {
+    setLogbookDone(false); setLogbookError(null);
+    if (trip) await openTrip(trip);
+    // A log gap hides the plan; the logbook entries then use the labeled
+    // fresh-day assumption (the same opt-in the driver can tap themselves).
+    if (!currentVerified) setHypotheticalOptIn(true);
+    const leftFrom = trip?.logged_departure || trip?.started_at || trip?.planned_departure || (itinerary ? itinerary.departAt : new Date());
+    setLogbook({
+      tripId: trip?.id || editingTripId || null,
+      leftAt: dateToZonedInput(leftFrom, tz),
+      alreadyLoggedAt: trip?.logged_at || (trips.find((tr) => tr.id === editingTripId)?.logged_at ?? null),
+    });
+    setTimeout(() => document.querySelector('[data-testid="trip-logbook-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  };
+  const closeLogbook = () => { setLogbook(null); setLogbookDone(false); setLogbookError(null); };
+
+  const logbookLeftAtDate = logbook ? zonedInputToDate(logbook.leftAt, tz) : null;
+  // Locations for the entries: truck stops the driver picked first, then the
+  // closest real truck stop the planner found before each stop's limit point
+  // (never an invented place; the driver can edit any entry afterwards).
+  const logbookPlaces = logbook
+    ? [
+      ...stops,
+      ...displayStops.map((s) => {
+        const poi = pickStopOptions(routeTruckStops.pois, s)[0];
+        return poi && poi.city ? { mile: s.mile, city: [poi.city, poi.state].filter(Boolean).join(', '), note: poi.name } : null;
+      }).filter(Boolean),
+    ]
+    : [];
+  const logbookPlan = logbook && itinerary
+    ? buildTripLogEvents({ itinerary, leftAt: logbookLeftAtDate, tz, pickup, delivery, plannedStops: logbookPlaces, tripId: logbook.tripId })
+    : null;
+  const logbookOverlaps = logbookPlan ? overlappingEvents(events, logbookPlan.startAt, logbookPlan.endAt, now) : [];
+
+  // Writes the reviewed entries through the canonical timeline writer: the
+  // engine resolves overlaps, and any already-certified day it touches loses
+  // its certification so the driver must sign it again.
+  const confirmLogbook = async () => {
+    if (!logbookPlan?.events.length || logbookAdding) return;
+    setLogbookAdding(true); setLogbookError(null);
+    try {
+      let already = false;
+      try {
+        const found = await base44.entities.DutyStatusEvent.filter({ proposal_id: logbookPlan.proposalId }, { limit: 1 });
+        already = (Array.isArray(found) ? found : found?.items || []).length > 0;
+      } catch { /* best-effort; the writer also skips exact duplicates */ }
+      if (!already) {
+        const res = await insertEventsBatch(events, logbookPlan.events, {
+          carrierName: carrier?.carrier_name,
+          methodOfCreation: 'Manual',
+          editedBy: profile?.legal_name,
+          reason: 'Trip plan added to logbook',
+        });
+        if (res?.error) throw new Error(res.error);
+      }
+      if (logbook.tripId) {
+        await base44.entities.Trip.update(logbook.tripId, {
+          logged_at: new Date().toISOString(),
+          logged_departure: logbookPlan.startAt.toISOString(),
+        });
+      }
+      setLogbookDone(true);
+      reload();
+      loadTrips();
+    } catch (e) {
+      setLogbookError(e?.message || 'unknown error');
+    }
+    setLogbookAdding(false);
   };
 
   const deleteTrip = async (trip) => {
@@ -491,6 +630,20 @@ function Trip({ onNewTrip }) {
             <FilePlus className="w-3.5 h-3.5 mr-1" /> {t('trip.newTrip')}
           </Button>
         </div>
+      )}
+
+      {activeTrip && (
+        <LiveTripCard
+          trip={activeTrip}
+          stops={activeTripStops}
+          mph={mph}
+          driveRemainingHours={currentVerified && Number.isFinite(availability.driveRemainingMs) ? availability.driveRemainingMs / 3600000 : null}
+          tz={tz}
+          stopLabels={Object.fromEntries(Object.entries(STOP_META).map(([k, v]) => [k, v.label]))}
+          busy={busyTripId === activeTrip.id}
+          onComplete={() => completeTrip(activeTrip)}
+          onAddToLogbook={() => openLogbook(activeTrip)}
+        />
       )}
 
       <TimelineGapNotice events={events} dateStr={todayKey} tz={tz} now={now} />
@@ -570,6 +723,16 @@ function Trip({ onNewTrip }) {
         <div className="font-medium text-sm pt-2 text-card-foreground">{t('trip.delivery')}</div>
         <LocationInput value={delivery} onChange={(patch) => setDelivery((current) => ({ ...current, ...patch }))} />
         <Input type="datetime-local" value={deliveryTime} onChange={(e) => setDeliveryTime(e.target.value)} />
+        <div className="pt-2" data-testid="trip-break-after">
+          <div className="font-medium text-sm text-card-foreground mb-1 flex items-center gap-1"><Coffee className="w-4 h-4" /> {t('trip.breakAfterLabel')}</div>
+          <BottomSelect
+            className="w-full p-2 text-sm"
+            value={String(breakAfterHours)}
+            onChange={(v) => setBreakAfterHours(normalizeBreakAfterHours(v))}
+            options={[4, 5, 6, 7, 8].map((h) => ({ value: String(h), label: h === 8 ? t('trip.breakAfterLegal') : t('trip.breakAfterOption', { hours: h }) }))}
+          />
+          <p className="text-[11px] text-muted-foreground mt-1">{t('trip.breakAfterNote')}</p>
+        </div>
         <Button className="w-full" disabled={!pickup.city || !delivery.city || estimating} onClick={() => estimateRoute()}>
           {estimating ? t('trip.estimating') : t('trip.estimateButton')}
         </Button>
@@ -585,15 +748,17 @@ function Trip({ onNewTrip }) {
           <p className="text-xs text-muted-foreground mb-1">{t('trip.planningProfile', { profile: speedProfileLabel(speedProfile) })}</p>
           {estimate.notes && <p className="text-xs text-muted-foreground mb-3">{cleanNotes(estimate.notes)}</p>}
           {feasibility && (
-            <div className={`rounded-lg p-3 ${feasibility.achievable ? 'bg-success-surface border border-success/40' : 'bg-error-surface border border-error/40'}`}>
-              <div className={`font-bold flex items-center gap-1 ${feasibility.achievable ? 'text-success-surface-foreground' : 'text-error-surface-foreground'}`}>
-                {feasibility.achievable ? <><Check className="w-4 h-4" /> {t('trip.likelyAchievable')}</> : <><X className="w-4 h-4" /> {t('trip.notAchievable')}</>}
+            <div className={`rounded-lg p-3 ${feasibility.achievable ? 'bg-success-surface border border-success/40' : 'bg-warning-surface border border-warning/50'}`} data-testid="trip-feasibility">
+              <div className={`font-bold flex items-center gap-1 ${feasibility.achievable ? 'text-success-surface-foreground' : 'text-warning-surface-foreground'}`}>
+                {feasibility.achievable
+                  ? <><Check className="w-4 h-4" /> {t('trip.likelyAchievable')}</>
+                  : <><Moon className="w-4 h-4" /> {feasibility.needsRestart ? t('trip.needsRestartOnTheWay') : t('trip.notAchievable')}</>}
               </div>
               <div className="text-xs text-muted-foreground mt-1">
                 {t('trip.feasibilityNeedHave', { needed: fmtHM(feasibility.neededHours), driving: fmtHM(feasibility.drivingRemaining), window: fmtHM(feasibility.windowRemaining), cycle: fmtHM(feasibility.cycleRemaining) })}
               </div>
               {!feasibility.achievable && (
-                <div className="text-xs text-error-surface-foreground mt-1">{t('trip.restRequiredNote')}</div>
+                <div className="text-xs text-warning-surface-foreground mt-1">{t('trip.restRequiredNote')}</div>
               )}
               {!currentVerified && (
                 <div className="text-[11px] text-muted-foreground mt-1">{t('trip.assumptionPlanBanner')}</div>
@@ -620,6 +785,9 @@ function Trip({ onNewTrip }) {
           )}
           <Button variant="outline" className="w-full mt-3" onClick={saveTrip} disabled={saving}>
             {saving ? t('trip.savingTrip') : (editingTripId ? t('trip.updatePlannedTrip') : t('trip.savePlannedTrip'))}
+          </Button>
+          <Button variant="outline" className="w-full mt-2" onClick={() => openLogbook(null)} disabled={!!logbook} data-testid="trip-add-to-logbook">
+            <BookOpen className="w-4 h-4 mr-1" /> {t('trip.addToLogbook')}
           </Button>
           {saveStatus === 'saved' && <div className="text-xs text-success mt-2 flex items-center gap-1"><Check className="w-3.5 h-3.5" /> {t('trip.tripSaved')}</div>}
           {saveStatus === 'error' && <div className="text-xs text-error mt-2">{t('trip.tripSaveError')}</div>}
@@ -851,6 +1019,24 @@ function Trip({ onNewTrip }) {
         stopLabels={Object.fromEntries(Object.entries(STOP_META).map(([k, v]) => [k, v.label]))}
       />
 
+      {logbook && (
+        <TripLogbookCard
+          tz={tz}
+          leftAt={logbook.leftAt}
+          onLeftAtChange={(v) => setLogbook((lb) => (lb ? { ...lb, leftAt: v } : lb))}
+          plan={logbookPlan}
+          overlapCount={logbookOverlaps.length}
+          futurePart={!!logbookPlan?.endAt && logbookPlan.endAt.getTime() > now.getTime()}
+          freshNote={!currentVerified}
+          alreadyLoggedAt={logbook.alreadyLoggedAt}
+          adding={logbookAdding}
+          done={logbookDone}
+          error={logbookError}
+          onConfirm={confirmLogbook}
+          onCancel={closeLogbook}
+        />
+      )}
+
       <div className="rounded-xl border border-border bg-card p-3 mb-4">
         <div className="flex items-center justify-between mb-2">
           <div className="font-medium text-sm text-card-foreground">{t('trip.plannedStops')}</div>
@@ -873,8 +1059,15 @@ function Trip({ onNewTrip }) {
       <div className="mb-6" data-testid="saved-trips">
         <div className="font-medium text-sm text-foreground mb-2">{t('trip.savedTrips')}</div>
         {trips.length === 0 && <p className="text-xs text-muted-foreground">{t('trip.noSavedTrips')}</p>}
+        {[
+          { key: 'current', title: t('trip.tripsCurrent'), list: trips.filter((tr) => tr.status !== 'completed') },
+          { key: 'history', title: t('trip.tripsHistory'), list: trips.filter((tr) => tr.status === 'completed') },
+        ].map((group) => (trips.length === 0 ? null : (
+        <div key={group.key} className="mb-3" data-testid={`saved-trips-${group.key}`}>
+        <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">{group.title}</div>
+        {group.key === 'history' && group.list.length === 0 && <p className="text-xs text-muted-foreground">{t('trip.tripsHistoryEmpty')}</p>}
         <div className="space-y-2">
-          {trips.map((trip) => {
+          {group.list.map((trip) => {
             const status = trip.status || 'planned';
             const next = nextTripStatus(status);
             const busy = busyTripId === trip.id;
@@ -890,8 +1083,16 @@ function Trip({ onNewTrip }) {
                   <span className={`text-[10px] font-semibold uppercase tracking-wide rounded-full border px-2 py-0.5 shrink-0 ${statusClass}`}>{t(`trip.status_${status}`)}</span>
                 </div>
                 <div className="text-xs text-muted-foreground">
-                  {trip.mileage ? `${Math.round(trip.mileage)} mi · ${fmtHM(trip.estimated_travel_hours)} · ` : ''}{trip.is_achievable ? t('trip.likelyAchievable') : t('trip.notAchievable')}
+                  {trip.mileage ? `${Math.round(trip.mileage)} mi · ${fmtHM(trip.estimated_travel_hours)} · ` : ''}{trip.is_achievable ? t('trip.likelyAchievable') : t('trip.needsRestShort')}
+                  {trip.logged_at && <span className="text-success"> · {t('trip.savedLoggedShort')}</span>}
                 </div>
+                {(trip.started_at || trip.completed_at) && (
+                  <div className="text-xs text-muted-foreground">
+                    {trip.started_at ? t('trip.savedStarted', { time: fmtWhen(trip.started_at, tz) }) : ''}
+                    {trip.started_at && trip.completed_at ? ' · ' : ''}
+                    {trip.completed_at ? t('trip.savedCompleted', { time: fmtWhen(trip.completed_at, tz) }) : ''}
+                  </div>
+                )}
                 {trip.estimated_arrival && (
                   <div className="text-xs text-muted-foreground">
                     {t('trip.savedEta', { time: fmtWhen(trip.estimated_arrival, tz) })}
@@ -904,19 +1105,27 @@ function Trip({ onNewTrip }) {
                     <FolderOpen className="w-3.5 h-3.5 mr-1" /> {t('trip.openTrip')}
                   </Button>
                   {next && (
-                    <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={busy} onClick={() => advanceTripStatus(trip)}>
+                    <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={busy || (next === 'active' && !!activeTrip)} onClick={() => (next === 'active' ? startTrip(trip) : completeTrip(trip))} data-testid={next === 'active' ? 'trip-start' : 'trip-complete'}>
                       {next === 'active' ? <Play className="w-3.5 h-3.5 mr-1" /> : <Flag className="w-3.5 h-3.5 mr-1" />}
                       {next === 'active' ? t('trip.startTrip') : t('trip.completeTrip')}
                     </Button>
                   )}
+                  <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={busy} onClick={() => openLogbook(trip)} data-testid="trip-saved-add-to-logbook">
+                    <BookOpen className="w-3.5 h-3.5 mr-1" /> {t('trip.addToLogbook')}
+                  </Button>
                   <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-error" disabled={busy} onClick={() => deleteTrip(trip)}>
                     <Trash2 className="w-3.5 h-3.5 mr-1" /> {t('trip.deleteTrip')}
                   </Button>
                 </div>
+                {next === 'active' && activeTrip && activeTrip.id !== trip.id && (
+                  <div className="text-[10px] text-muted-foreground mt-1">{t('trip.startTripOnlyOne')}</div>
+                )}
               </div>
             );
           })}
         </div>
+        </div>
+        )))}
       </div>
     </div>
   );

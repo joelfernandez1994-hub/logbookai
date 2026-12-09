@@ -125,10 +125,10 @@ export function buildStopLookupRequest({ origin, destination, miles } = {}) {
 // conversion to the canonical planTripStops(); the only thing added here is
 // refusing a stop at ~mile 0 (a clock already exhausted at departure) and
 // never emitting a non-positive mileage for a later lookup.
-export function planTripStopsGuarded({ hos, profileId, cycleType, totalMiles } = {}) {
+export function planTripStopsGuarded({ hos, profileId, cycleType, totalMiles, breakAfterHours = 8 } = {}) {
   const departureRest = departureRestRequirement(hos);
   if (departureRest.required) return { stops: [], departureRest };
-  const stops = planTripStops({ hos, profileId, cycleType, totalMiles })
+  const stops = planTripStops({ hos, profileId, cycleType, totalMiles, breakAfterHours })
     .filter((s) => Number.isFinite(s.mile) && s.mile > 0);
   return { stops, departureRest };
 }

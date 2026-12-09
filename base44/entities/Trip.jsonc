@@ -72,6 +72,40 @@
     "delivery_on_time": {
       "type": "boolean",
       "description": "Whether the planned arrival meets the delivery appointment. Absent when no appointment was set."
+    },
+    "break_after_hours": {
+      "type": "number",
+      "description": "Driver's chosen 30-minute break point (hours of driving, 1-8). Planning preference only."
+    },
+    "route_geometry_json": {
+      "type": "string",
+      "description": "Simplified route line as a JSON array of [lon, lat] points, used for the map and live trip progress."
+    },
+    "destination_lat": {
+      "type": "number"
+    },
+    "destination_lng": {
+      "type": "number"
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the driver tapped Start Trip."
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the driver completed the trip."
+    },
+    "logged_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the trip plan was added to the driver's logbook (Add to my logbook)."
+    },
+    "logged_departure": {
+      "type": "string",
+      "format": "date-time",
+      "description": "The departure time the driver confirmed when adding the trip to the logbook."
     }
   },
   "required": [

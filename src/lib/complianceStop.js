@@ -132,13 +132,30 @@ export function restHoursForLimiter(limiterKey) {
 // These are TRIP-PLANNING SUGGESTIONS ONLY. Nothing here writes an event or
 // claims to be an official RODS entry — the driver logs/confirms the actual
 // stop when it happens, same as every other Trip Planner suggestion.
-export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops = 12 } = {}) {
+// breakAfterHours: the driver's OWN break preference ("take my 30-minute
+// break after 5 / 6 / 7 / 8 hours of driving"). Earlier than the legal 8 hours
+// is always allowed; a value above 8 (or missing) is clamped to the legal 8.
+export function normalizeBreakAfterHours(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 8;
+  return Math.min(8, Math.max(1, n));
+}
+
+export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops = 12, breakAfterHours = 8 } = {}) {
   const mph = planningMph(profileId);
   if (!(mph > 0) || !(totalMiles > 0) || !hos) return [];
 
   const fullCycle = cycleType === '60_7' ? 60 : 70;
+  const breakAfter = normalizeBreakAfterHours(breakAfterHours);
+  const preferred = breakAfter < 8;
+  const breakReason = preferred
+    ? `Your break plan: 30-minute break after ${breakAfter} hours of driving`
+    : '8-hour cumulative driving threshold (30-minute break required)';
   let milesCovered = 0;
-  let milesToBreak = ((hos.break30?.remainingBeforeBreakMs ?? 0) / H) * mph;
+  // Driving already done since the last qualifying break counts toward the
+  // driver's chosen break point too (8h legal budget minus what remains).
+  const legalBeforeBreakH = (hos.break30?.remainingBeforeBreakMs ?? 0) / H;
+  let milesToBreak = Math.max(0, legalBeforeBreakH - (8 - breakAfter)) * mph;
   let driveRemaining = (hos.driving?.drivingRemainingMs ?? 0) / H;
   let windowRemaining = (hos.window14?.remainingMs ?? 0) / H;
   let cycleRemaining = Number.isFinite(hos.cycle?.cycleRemainingHours) ? hos.cycle.cycleRemainingHours : null;
@@ -147,7 +164,7 @@ export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops 
   for (let i = 0; i < maxStops && milesCovered < totalMiles - 0.5; i++) {
     const remainingTripMiles = totalMiles - milesCovered;
     const candidates = [
-      { type: 'break', miles: milesToBreak, reason: '8-hour cumulative driving threshold (30-minute break required)' },
+      { type: 'break', miles: milesToBreak, reason: breakReason },
       { type: 'rest', miles: driveRemaining * mph, reason: '11-hour driving limit' },
       { type: 'rest', miles: windowRemaining * mph, reason: '14-hour window' },
     ];
@@ -165,7 +182,7 @@ export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops 
 
     if (next.type === 'break') {
       stops.push({ type: 'break', mile: stopAtMile, durationHours: 0.5, reason: next.reason });
-      milesToBreak = 8 * mph; // qualifying break satisfied — 8-hour driving budget resets
+      milesToBreak = breakAfter * mph; // qualifying break satisfied — the break budget resets
       driveRemaining -= hoursDriven;
       windowRemaining -= hoursDriven + 0.5; // the window keeps running during the break itself
       if (cycleRemaining != null) cycleRemaining -= hoursDriven;
@@ -173,13 +190,13 @@ export function planTripStops({ hos, profileId, cycleType, totalMiles, maxStops 
       stops.push({ type: 'rest', mile: stopAtMile, durationHours: 10, reason: next.reason });
       driveRemaining = 11;
       windowRemaining = 14;
-      milesToBreak = 8 * mph;
+      milesToBreak = breakAfter * mph;
       if (cycleRemaining != null) cycleRemaining -= hoursDriven;
     } else {
       stops.push({ type: 'restart', mile: stopAtMile, durationHours: 34, reason: next.reason });
       driveRemaining = 11;
       windowRemaining = 14;
-      milesToBreak = 8 * mph;
+      milesToBreak = breakAfter * mph;
       cycleRemaining = fullCycle;
     }
   }
