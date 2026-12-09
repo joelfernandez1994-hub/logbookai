@@ -557,7 +557,11 @@ function Trip({ onNewTrip }) {
     // A log gap hides the plan; the logbook entries then use the labeled
     // fresh-day assumption (the same opt-in the driver can tap themselves).
     if (!currentVerified) setHypotheticalOptIn(true);
-    const leftFrom = trip?.logged_departure || trip?.started_at || trip?.planned_departure || (itinerary ? itinerary.departAt : new Date());
+    // "I left at" is a time that already happened: default to the planned or
+    // started time when it is in the past, otherwise to now.
+    const candidate = trip?.logged_departure || trip?.started_at || trip?.planned_departure || (itinerary ? itinerary.departAt : null);
+    const candidateMs = candidate ? new Date(candidate).getTime() : NaN;
+    const leftFrom = Number.isFinite(candidateMs) && candidateMs <= Date.now() ? candidate : new Date();
     setLogbook({
       tripId: trip?.id || editingTripId || null,
       leftAt: dateToZonedInput(leftFrom, tz),
@@ -584,12 +588,15 @@ function Trip({ onNewTrip }) {
     ? buildTripLogEvents({ itinerary, leftAt: logbookLeftAtDate, tz, pickup, delivery, plannedStops: logbookPlaces, tripId: logbook.tripId })
     : null;
   const logbookOverlaps = logbookPlan ? overlappingEvents(events, logbookPlan.startAt, logbookPlan.endAt, now) : [];
+  // The logbook records what happened: the departure must be now or earlier
+  // (one minute of grace for the clock ticking while the card is open).
+  const logbookStartsInFuture = !!logbookPlan?.startAt && logbookPlan.startAt.getTime() > now.getTime() + 60000;
 
   // Writes the reviewed entries through the canonical timeline writer: the
   // engine resolves overlaps, and any already-certified day it touches loses
   // its certification so the driver must sign it again.
   const confirmLogbook = async () => {
-    if (!logbookPlan?.events.length || logbookAdding) return;
+    if (!logbookPlan?.events.length || logbookAdding || logbookStartsInFuture) return;
     setLogbookAdding(true); setLogbookError(null);
     try {
       let already = false;
@@ -1048,6 +1055,7 @@ function Trip({ onNewTrip }) {
           plan={logbookPlan}
           overlapCount={logbookOverlaps.length}
           futurePart={!!logbookPlan?.endAt && logbookPlan.endAt.getTime() > now.getTime()}
+          startsInFuture={logbookStartsInFuture}
           freshNote={!currentVerified}
           alreadyLoggedAt={logbook.alreadyLoggedAt}
           adding={logbookAdding}

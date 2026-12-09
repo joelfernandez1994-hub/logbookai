@@ -22,7 +22,7 @@ const fmtShort = (h) => {
 // entries the plan will create, then adds them. Writing is done by the page
 // through the canonical timeline writer.
 export default function TripLogbookCard({
-  tz, leftAt, onLeftAtChange, plan, overlapCount = 0, futurePart = false, freshNote = false,
+  tz, leftAt, onLeftAtChange, plan, overlapCount = 0, futurePart = false, startsInFuture = false, freshNote = false,
   alreadyLoggedAt = null, adding = false, done = false, error = null, onConfirm, onCancel,
 }) {
   const { t } = useTranslation();
@@ -45,6 +45,9 @@ export default function TripLogbookCard({
         <>
           <label className="text-xs text-muted-foreground block mb-1">{t('trip.logbookLeftAt')}</label>
           <Input type="datetime-local" value={leftAt} onChange={(e) => onLeftAtChange(e.target.value)} className="mb-2" data-testid="trip-logbook-left-at" />
+          {startsInFuture && (
+            <p className="text-xs text-error flex items-start gap-1 mb-2" data-testid="trip-logbook-future-start"><AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> {t('trip.logbookFutureStart')}</p>
+          )}
           {freshNote && <p className="text-[11px] text-warning-surface-foreground mb-2">{t('trip.logbookFreshNote')}</p>}
           {alreadyLoggedAt && <p className="text-[11px] text-warning-surface-foreground mb-2">{t('trip.logbookAlready', { time: fmtWhen(alreadyLoggedAt, tz) })}</p>}
 
@@ -79,7 +82,7 @@ export default function TripLogbookCard({
           )}
           {error && <p className="text-xs text-error mb-2">{t('trip.logbookError', { error })}</p>}
           <div className="flex gap-2">
-            <Button size="sm" disabled={adding || events.length === 0} onClick={onConfirm} data-testid="trip-logbook-confirm">
+            <Button size="sm" disabled={adding || events.length === 0 || startsInFuture} onClick={onConfirm} data-testid="trip-logbook-confirm">
               {adding ? t('trip.logbookAdding') : t('trip.logbookConfirm', { count: events.length })}
             </Button>
             <Button size="sm" variant="outline" disabled={adding} onClick={onCancel}>{t('trip.logbookCancel')}</Button>

@@ -328,7 +328,7 @@
     "logbookPreview": "{{count}} log entries will be added:",
     "logbookOverlap": "This replaces or shortens {{count}} entries already in your log for that time.",
     "logbookCertified": "Any day you already signed will need to be signed again.",
-    "logbookFuture": "Part of this trip is in the future. If plans change, edit the entries on the Logs page.",
+    "logbookFuture": "The rest of the trip is planned ahead. Those entries show on the Logs page as each day arrives. Edit them there if plans change.",
     "logbookConfirm": "Add {{count}} entries",
     "logbookAdding": "Adding…",
     "logbookAdded": "Added to your logbook. You can edit any entry on the Logs page.",
@@ -347,7 +347,8 @@
     "tripsHistory": "Trip history",
     "tripsHistoryEmpty": "Completed trips will show here.",
     "savedStarted": "Started {{time}}",
-    "savedCompleted": "Completed {{time}}"
+    "savedCompleted": "Completed {{time}}",
+    "logbookFutureStart": "The logbook records what already happened. Set the time you actually left (now or earlier). You can add the trip once you have left."
   },
   "logs": {
     "title": "Daily Logs",

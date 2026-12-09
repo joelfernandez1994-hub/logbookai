@@ -328,7 +328,7 @@
     "logbookPreview": "Se agregarán {{count}} registros:",
     "logbookOverlap": "Esto reemplaza o acorta {{count}} registros que ya están en su bitácora en ese horario.",
     "logbookCertified": "Cualquier día que ya firmó tendrá que firmarse de nuevo.",
-    "logbookFuture": "Parte de este viaje es en el futuro. Si sus planes cambian, edite los registros en la página Registros.",
+    "logbookFuture": "El resto del viaje está planeado por adelantado. Esos registros aparecen en la página Registros a medida que llega cada día. Edítelos ahí si sus planes cambian.",
     "logbookConfirm": "Agregar {{count}} registros",
     "logbookAdding": "Agregando…",
     "logbookAdded": "Agregado a su bitácora. Puede editar cualquier registro en la página Registros.",
@@ -347,7 +347,8 @@
     "tripsHistory": "Historial de viajes",
     "tripsHistoryEmpty": "Los viajes completados aparecerán aquí.",
     "savedStarted": "Iniciado {{time}}",
-    "savedCompleted": "Completado {{time}}"
+    "savedCompleted": "Completado {{time}}",
+    "logbookFutureStart": "La bitácora registra lo que ya pasó. Ponga la hora en que realmente salió (ahora o antes). Puede agregar el viaje una vez que haya salido."
   },
   "logs": {
     "title": "Registros Diarios",
