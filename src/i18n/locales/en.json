@@ -348,7 +348,8 @@
     "tripsHistoryEmpty": "Completed trips will show here.",
     "savedStarted": "Started {{time}}",
     "savedCompleted": "Completed {{time}}",
-    "logbookFutureStart": "The logbook records what already happened. Set the time you actually left (now or earlier). You can add the trip once you have left."
+    "logbookFutureStart": "The logbook records what already happened. Set the time you actually left (now or earlier). You can add the trip once you have left.",
+    "liveTripNotOnRoute": "You're not on this route yet (about {{miles}} mi away). Progress shows once you're on the road."
   },
   "logs": {
     "title": "Daily Logs",

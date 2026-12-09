@@ -635,12 +635,20 @@ function Trip({ onNewTrip }) {
         // Fresh read of the stored records for these days, merged with the
         // canonical timeline, so the engine sees every entry it may overlap.
         let allEvents = mergeEvents(events, await loadStoredForDays(logbookDayKeys));
-        // Re-adding the SAME saved trip replaces its earlier entries (tagged
-        // trip:<id>:…) in full instead of leaving trimmed leftovers. Unsaved
-        // plans have no id to match, so nothing else is ever removed here.
-        if (logbook.tripId) {
-          const prefix = `trip:${logbook.tripId}:`;
-          const stale = allEvents.filter((e) => String(e.proposal_id || '').startsWith(prefix) && e.proposal_id !== logbookPlan.proposalId);
+        // An earlier Trip Planner copy (entries tagged trip:…) of this trip, or
+        // any earlier Trip Planner copy that overlaps the new times, is removed
+        // in FULL first — trimming it would leave leftover slivers that look
+        // like impossible driving. Entries the driver logged themselves are
+        // never touched here; the timeline engine handles those overlaps.
+        {
+          const isPlanEntry = (e) => String(e.proposal_id || '').startsWith('trip:') && e.proposal_id !== logbookPlan.proposalId;
+          const startMs = logbookPlan.startAt.getTime();
+          const endMs = logbookPlan.endAt.getTime();
+          const groups = new Set(allEvents.filter((e) => isPlanEntry(e) && (
+            (logbook.tripId && e.proposal_id.startsWith(`trip:${logbook.tripId}:`))
+            || (new Date(e.start_timestamp).getTime() < endMs && new Date(e.end_timestamp || e.start_timestamp).getTime() > startMs)
+          )).map((e) => e.proposal_id));
+          const stale = allEvents.filter((e) => isPlanEntry(e) && groups.has(e.proposal_id));
           if (stale.length) {
             await applyTimelineOps({ creates: [], updates: [], deletes: stale.map((e) => e.id) }, allEvents, {
               editedBy: profile?.legal_name, reason: 'Trip re-added to logbook',

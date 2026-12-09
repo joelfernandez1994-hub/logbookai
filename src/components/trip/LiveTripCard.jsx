@@ -7,6 +7,10 @@ import { buildTripProgress, buildDirectionsUrl, parseRouteGeometry } from '@/lib
 import { findRouteTruckStops, pickStopOptions } from '@/lib/truckStopProvider';
 import { buildParkingHandoff } from '@/lib/parkingProvider';
 
+// Farther than this from the route, the driver is not on this trip's road
+// yet: placing them on the route would show a meaningless percentage.
+const NOT_ON_ROUTE_MILES = 50;
+
 // Live progress for the ACTIVE trip: the driver's GPS position on the saved
 // route, a progress bar, miles left, ETA, the next planned stop and real truck
 // stops before it. A display only — it never writes to the logbook.
@@ -96,7 +100,13 @@ export default function LiveTripCard({
         </div>
       )}
 
-      {progress && (
+      {progress && progress.offRouteMiles > NOT_ON_ROUTE_MILES && (
+        <div className="mt-3 text-xs text-muted-foreground flex items-start gap-1" data-testid="live-trip-not-on-route">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> {t('trip.liveTripNotOnRoute', { miles: Math.round(progress.offRouteMiles) })}
+        </div>
+      )}
+
+      {progress && progress.offRouteMiles <= NOT_ON_ROUTE_MILES && (
         <div className="mt-3 space-y-2">
           <div>
             <div className="h-3 w-full rounded-full bg-card border border-border overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
