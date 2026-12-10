@@ -349,7 +349,14 @@
     "savedStarted": "Started {{time}}",
     "savedCompleted": "Completed {{time}}",
     "logbookFutureStart": "The logbook records what already happened. Set the time you actually left (now or earlier). You can add the trip once you have left.",
-    "liveTripNotOnRoute": "You're not on this route yet (about {{miles}} mi away). Progress shows once you're on the road."
+    "liveTripNotOnRoute": "You're not on this route yet (about {{miles}} mi away). Progress shows once you're on the road.",
+    "stopAdded": "Added",
+    "removeStop": "Remove stop",
+    "plannedStopsEmpty": "No stops added yet. Tap \"Add to Trip\" on a truck stop above, or Add for your own stop.",
+    "pageErrorTitle": "Something went wrong on the Trip page",
+    "pageErrorBody": "Your saved trips and logbook are safe. Tap \"Try again\" to start a fresh form.",
+    "pageErrorRetry": "Try again",
+    "pageErrorReload": "Reload page"
   },
   "logs": {
     "title": "Daily Logs",
