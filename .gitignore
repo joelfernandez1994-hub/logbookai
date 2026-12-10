@@ -1,6 +1,4 @@
 #env
-.env
-.env.*
 
 # Logs
 /logs
@@ -17,7 +15,6 @@ dist-ssr
 *.local
 
 # Editor directories and files
-.vscode/
 .idea
 .DS_Store
 *.suo
@@ -26,10 +23,10 @@ dist-ssr
 *.sln
 *.sw?
 
-.env
 .vite
 base44/.app.jsonc
 
 # Local-only files (not part of the app)
 .vitest.local.config.mjs
 LogbookAI_Weakness_Report.pdf
+config.bat

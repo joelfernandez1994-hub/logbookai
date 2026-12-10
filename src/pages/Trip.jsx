@@ -8,6 +8,8 @@ import { truckEtaHours, speedProfileLabel } from '@/lib/proposalValidation';
 import { limitingClock, maxDriveMiles, buildComplianceEdits, withFuelOpportunities, planningMph, FRESH_TRIP_HOS_BASIS, normalizeBreakAfterHours } from '@/lib/complianceStop';
 import { insertEventsBatch, applyTimelineOps } from '@/lib/timelineWriter';
 import { buildTripLogEvents, overlappingEvents } from '@/lib/tripLogbook';
+import { upsertPlannedStop, removePlannedStop, updatePlannedStop, dedupePlannedStops, isPlannedStopAdded, samePlannedSlot } from '@/lib/plannedStops';
+import TripErrorBoundary from '@/components/trip/TripErrorBoundary';
 import LiveTripCard from '@/components/trip/LiveTripCard';
 import TripLogbookCard from '@/components/trip/TripLogbookCard';
 import {
@@ -65,8 +67,20 @@ const cleanNotes = (s) => (s || '')
 // "New trip" remounts the planner with a fresh key — a complete, consistent
 // reset of the form, estimate, resolved stops and opt-ins in one step.
 export default function TripPage() {
+  const { t } = useTranslation();
   const [formKey, setFormKey] = useState(0);
-  return <Trip key={formKey} onNewTrip={() => setFormKey((k) => k + 1)} />;
+  const resetForm = () => setFormKey((k) => k + 1);
+  // A render error must never leave the driver on a blank screen: the
+  // boundary shows a message with "Try again" (fresh form) instead.
+  return (
+    <TripErrorBoundary
+      resetKey={formKey}
+      onReset={resetForm}
+      labels={{ title: t('trip.pageErrorTitle'), body: t('trip.pageErrorBody'), retry: t('trip.pageErrorRetry'), reload: t('trip.pageErrorReload') }}
+    >
+      <Trip key={formKey} onNewTrip={resetForm} />
+    </TripErrorBoundary>
+  );
 }
 
 function Trip({ onNewTrip }) {
@@ -322,10 +336,11 @@ function Trip({ onNewTrip }) {
     fuel: { label: t('trip.stopFuelLabel'), icon: Fuel, addType: 'fuel' },
   };
 
-  const addRouteStopToPlan = (stop) => {
-    const meta = STOP_META[stop.type];
-    setStopsTouched(true);
-    setStops((prev) => [...prev, {
+  // One planned stop per route stop: Add again does nothing, and picking another
+  // truck stop for the same route stop replaces the earlier pick (plannedStops.js).
+  const routeStopItem = (stop) => {
+    const meta = STOP_META[stop.type] || STOP_META.break;
+    return {
       type: meta.addType,
       city: stop.verified && stop.city ? `${stop.city}${stop.state ? `, ${stop.state}` : ''}` : '',
       note: t('trip.routeStopAddedNote', { label: meta.label, mile: Math.round(stop.mile), reason: stop.reason }),
@@ -334,7 +349,12 @@ function Trip({ onNewTrip }) {
       mile: stop.mile,
       durationHours: stop.durationHours,
       ...(stop.verified && Number.isFinite(stop.lat) && Number.isFinite(stop.lng) ? { lat: stop.lat, lng: stop.lng } : {}),
-    }]);
+    };
+  };
+  const addRouteStopToPlan = (stop) => {
+    const item = routeStopItem(stop);
+    setStopsTouched(true);
+    setStops((prev) => upsertPlannedStop(prev, item));
   };
 
   // Adds a SPECIFIC, real truck stop the driver picked from the discovery
@@ -342,16 +362,22 @@ function Trip({ onNewTrip }) {
   // never a fabricated location: poi always comes from findTruckStopsNearStop
   // (OpenStreetMap/Overpass). Manual Add Stop (the Planned Stops card further
   // down) remains available either way.
-  const addTruckStopToPlan = (hosStop, poi) => {
-    const meta = STOP_META[hosStop.type];
-    setStopsTouched(true);
-    setStops((prev) => [...prev, {
+  const truckStopItem = (hosStop, poi) => {
+    const meta = STOP_META[hosStop.type] || STOP_META.break;
+    return {
       ...buildPlannedStopFromTruckStop(hosStop, poi, meta.addType),
       mile: hosStop.mile,
       durationHours: hosStop.durationHours,
       ...(Number.isFinite(poi?.lat) && Number.isFinite(poi?.lng) ? { lat: poi.lat, lng: poi.lng } : {}),
-    }]);
+    };
   };
+  const addTruckStopToPlan = (hosStop, poi) => {
+    const item = truckStopItem(hosStop, poi);
+    setStopsTouched(true);
+    setStops((prev) => upsertPlannedStop(prev, item));
+  };
+  const removeStop = (index) => { setStopsTouched(true); setStops((prev) => removePlannedStop(prev, index)); };
+  const editStop = (index, patch) => { setStopsTouched(true); setStops((prev) => updatePlannedStop(prev, index, patch)); };
 
   const fetchComplianceStop = async () => {
     if (!estimate || !pickup.city || !delivery.city || !currentVerified) return;
@@ -398,11 +424,11 @@ function Trip({ onNewTrip }) {
   const applyEdits = () => {
     if (!edits) return;
     setStopsTouched(true);
-    setStops(prev => [...prev, {
+    setStops(prev => upsertPlannedStop(prev, {
       type: 'rest', city: edits.stopEvent.city, note: edits.stopEvent.note,
       mile: edits.stopEvent.miles_from_origin, durationHours: edits.restHours,
       ...(stopSugg?.verified && Number.isFinite(stopSugg?.stop_lat) && Number.isFinite(stopSugg?.stop_lng) ? { lat: stopSugg.stop_lat, lng: stopSugg.stop_lng } : {}),
-    }]);
+    }));
     setApplied(true);
   };
 
@@ -470,7 +496,7 @@ function Trip({ onNewTrip }) {
       setDeliveryTime(dateToZonedInput(trip.delivery_appointment, tz));
       const rows = await base44.entities.TripStop.filter({ trip_id: trip.id });
       setStopsTouched(true);
-      setStops(tripStopRecordsToPlanned(rows || []));
+      setStops(dedupePlannedStops(tripStopRecordsToPlanned(rows || [])));
       setEditingTripId(trip.id); setSaveStatus(null);
       if (Number.isFinite(trip.break_after_hours)) setBreakAfterHours(normalizeBreakAfterHours(trip.break_after_hours));
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1011,9 +1037,15 @@ function Trip({ onNewTrip }) {
                         <div className="text-muted-foreground">{stop.reason}</div>
                       </div>
                     </div>
-                    <Button size="sm" variant="outline" className="h-7 px-2 shrink-0" onClick={() => addRouteStopToPlan(stop)}>
-                      <Plus className="w-3 h-3 mr-1" /> {t('common.add')}
-                    </Button>
+                    {stops.some((p) => samePlannedSlot(p, routeStopItem(stop))) ? (
+                      <span className="inline-flex items-center h-7 px-2 shrink-0 rounded-md border border-success/50 text-success text-xs font-medium" data-testid="trip-stop-added">
+                        <Check className="w-3 h-3 mr-1" /> {t('trip.stopAdded')}
+                      </span>
+                    ) : (
+                      <Button size="sm" variant="outline" className="h-7 px-2 shrink-0" onClick={() => addRouteStopToPlan(stop)}>
+                        <Plus className="w-3 h-3 mr-1" /> {t('common.add')}
+                      </Button>
+                    )}
                   </div>
                   {stop.lookupFailed && (
                     <div className="text-[10px] text-muted-foreground italic mt-1">
@@ -1047,9 +1079,15 @@ function Trip({ onNewTrip }) {
                                         <MapPin className="w-3 h-3" /> {t('trip.openInMaps')}
                                       </a>
                                     )}
-                                    <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addTruckStopToPlan(stop, poi)}>
-                                      {t('trip.addToTrip')}
-                                    </Button>
+                                    {isPlannedStopAdded(stops, truckStopItem(stop, poi)) ? (
+                                      <span className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-success/50 text-[10px] font-medium text-success" data-testid="trip-truck-stop-added">
+                                        <Check className="w-3 h-3" /> {t('trip.stopAdded')}
+                                      </span>
+                                    ) : (
+                                      <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => addTruckStopToPlan(stop, poi)}>
+                                        {t('trip.addToTrip')}
+                                      </Button>
+                                    )}
                                   </div>
                                 </div>
                               );
@@ -1121,17 +1159,23 @@ function Trip({ onNewTrip }) {
       <div className="rounded-xl border border-border bg-card p-3 mb-4">
         <div className="flex items-center justify-between mb-2">
           <div className="font-medium text-sm text-card-foreground">{t('trip.plannedStops')}</div>
-          <Button size="sm" variant="outline" onClick={() => { setStopsTouched(true); setStops([...stops, { type: 'fuel', city: '', note: '' }]); }}>
+          <Button size="sm" variant="outline" onClick={() => { setStopsTouched(true); setStops((prev) => [...prev, { type: 'fuel', city: '', note: '' }]); }}>
             <Plus className="w-3.5 h-3.5 mr-1" /> {t('common.add')}
           </Button>
         </div>
+        {stops.length === 0 && <p className="text-[11px] text-muted-foreground mb-1">{t('trip.plannedStopsEmpty')}</p>}
         {stops.map((s, i) => (
-          <div key={i} className="flex gap-2 mb-2">
-            <BottomSelect className="w-24 p-1 text-xs" value={s.type}
-              onChange={(v) => { setStopsTouched(true); const n = [...stops]; n[i].type = v; setStops(n); }}
-              options={[{ value: 'fuel', label: t('trip.fuel') }, { value: 'rest', label: t('trip.rest') }, { value: 'break', label: t('trip.break') }]} />
-            <Input placeholder={t('trip.cityStatePlaceholder')} value={s.city} onChange={(e) => { setStopsTouched(true); const n = [...stops]; n[i].city = e.target.value; setStops(n); }} className="text-xs" />
-            {s.note && <span className="text-[10px] text-muted-foreground self-center">{s.note}</span>}
+          <div key={`${i}-${s.type}-${s.mile ?? 'm'}`} className="mb-2 rounded-lg border border-border/60 p-2" data-testid="trip-planned-stop">
+            <div className="flex gap-2 items-center">
+              <BottomSelect className="w-24 p-1 text-xs" value={s.type}
+                onChange={(v) => editStop(i, { type: v })}
+                options={[{ value: 'fuel', label: t('trip.fuel') }, { value: 'rest', label: t('trip.rest') }, { value: 'break', label: t('trip.break') }]} />
+              <Input placeholder={t('trip.cityStatePlaceholder')} value={s.city || ''} onChange={(e) => editStop(i, { city: e.target.value })} className="text-xs" />
+              <Button size="sm" variant="outline" className="h-8 w-8 p-0 shrink-0" onClick={() => removeStop(i)} aria-label={t('trip.removeStop')} title={t('trip.removeStop')} data-testid="trip-remove-stop">
+                <Trash2 className="w-3.5 h-3.5" />
+              </Button>
+            </div>
+            {s.note && <div className="text-[10px] text-muted-foreground mt-1 break-words">{s.note}</div>}
           </div>
         ))}
         <p className="text-[11px] text-muted-foreground mt-1">{t('trip.plannedStopsNote')}</p>

@@ -349,7 +349,14 @@
     "savedStarted": "Iniciado {{time}}",
     "savedCompleted": "Completado {{time}}",
     "logbookFutureStart": "La bitácora registra lo que ya pasó. Ponga la hora en que realmente salió (ahora o antes). Puede agregar el viaje una vez que haya salido.",
-    "liveTripNotOnRoute": "Aún no está en esta ruta (a unas {{miles}} mi). El progreso aparece cuando esté en el camino."
+    "liveTripNotOnRoute": "Aún no está en esta ruta (a unas {{miles}} mi). El progreso aparece cuando esté en el camino.",
+    "stopAdded": "Agregada",
+    "removeStop": "Quitar parada",
+    "plannedStopsEmpty": "Aún no hay paradas. Toque \"Agregar al viaje\" en una parada de camiones arriba, o Agregar para una propia.",
+    "pageErrorTitle": "Algo salió mal en la página de Viaje",
+    "pageErrorBody": "Sus viajes guardados y su bitácora están seguros. Toque \"Intentar de nuevo\" para empezar un formulario nuevo.",
+    "pageErrorRetry": "Intentar de nuevo",
+    "pageErrorReload": "Recargar página"
   },
   "logs": {
     "title": "Registros Diarios",
