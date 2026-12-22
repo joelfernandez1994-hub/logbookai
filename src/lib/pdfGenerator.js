@@ -34,6 +34,53 @@ const REPAIR_LABEL = {
 // FMCSA paper driver's daily log. The 24-hour graph is the visual focus; HOS
 // engine diagnostics live in a separate clean recap below the log.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// DAY-SCOPED required log fields (49 CFR 395.8). Exported so what the export
+// prints can be verified directly instead of inferred from a rendered PDF.
+// Every value comes from events recorded ON THIS LOG DATE, newest first, and a
+// required value that was never recorded is reported as MISSING_FIELD — never
+// invented, estimated, or borrowed from another day.
+// ---------------------------------------------------------------------------
+export const MISSING_FIELD = 'Missing — driver action required';
+
+export function resolveLogDayFields({ events, dateStr, timezone, dailySummary }) {
+  const ds = dailySummary || {};
+  const dayEvents = (events || [])
+    .filter((e) => e && e.start_timestamp && dateKeyInTz(new Date(e.start_timestamp), timezone) === dateStr)
+    .sort((a, b) => new Date(b.start_timestamp) - new Date(a.start_timestamp));
+  const firstRecorded = (field) => {
+    for (const e of dayEvents) {
+      const v = e[field];
+      if (v != null && String(v).trim() !== '') return String(v).trim();
+    }
+    return '';
+  };
+  const trailers = [...new Set(dayEvents.map((e) => e.trailer_numbers).filter(Boolean).map((v) => String(v).trim()))].join(', ');
+  // Prefer the recorded BOL field; fall back to the legacy remark convention for
+  // logs written before that field existed.
+  const bol = firstRecorded('bill_of_lading_number')
+    || [...new Set(dayEvents.map((e) => e.remark).filter((r) => /bol|ship|commod/i.test(r || '')))].slice(0, 1)[0]
+    || '';
+  return {
+    dayEventCount: dayEvents.length,
+    tractor: firstRecorded('tractor_number') || MISSING_FIELD,
+    trailer: trailers || MISSING_FIELD,
+    bol: bol || MISSING_FIELD,
+    totalMiles: ds.miles != null && Number.isFinite(Number(ds.miles)) ? String(Math.round(Number(ds.miles))) : MISSING_FIELD,
+    // Odometer readings are supplemental: shown only when the driver entered them.
+    beginOdometer: ds.begin_odometer != null && Number.isFinite(ds.begin_odometer) ? String(ds.begin_odometer) : null,
+    endOdometer: ds.end_odometer != null && Number.isFinite(ds.end_odometer) ? String(ds.end_odometer) : null,
+  };
+}
+
+// The recap line the export prints, from the SAME engine cycle the screens read.
+export function recapSummaryLine(cycle, historyComplete) {
+  if (!historyComplete) {
+    return 'Cycle balance unverified - prior duty history required. Per-day On Duty totals above are recorded values only.';
+  }
+  return `Used ${cycle.cycleUsedHours.toFixed(2)} hr · Available ${cycle.cycleRemainingHours.toFixed(2)} hr · Back tomorrow ${cycle.returningTomorrowHours.toFixed(2)} hr`;
+}
+
 function drawDay(doc, driver, carrier, events, dateStr, timezone, certification, isFirst, cycleType, dailySummary, claims) {
   const W = doc.internal.pageSize.getWidth();
   const H = doc.internal.pageSize.getHeight();
@@ -78,20 +125,7 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
   // value that was never recorded prints as missing; the export never invents
   // or estimates a unit number, mileage or shipping document.
   const ds = dailySummary || {};
-  const dayEvents = events
-    .filter(e => e && e.start_timestamp && dateKeyInTz(new Date(e.start_timestamp), timezone) === dateStr)
-    .sort((a, b) => new Date(b.start_timestamp) - new Date(a.start_timestamp));
-  const firstRecorded = (field) => {
-    for (const e of dayEvents) {
-      const v = e[field];
-      if (v != null && String(v).trim() !== '') return String(v).trim();
-    }
-    return '';
-  };
-  const MISSING_FIELD = 'Missing — driver action required';
-  const totalMilesVal = (ds.miles != null && Number.isFinite(Number(ds.miles)))
-    ? String(Math.round(Number(ds.miles)))
-    : MISSING_FIELD;
+  const dayFields = resolveLogDayFields({ events, dateStr, timezone, dailySummary: ds });
   const identityFields = [
     ['Driver', driver?.legal_name || ''],
     ['Date', dateStr],
@@ -99,16 +133,13 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
     ['USDOT', carrier?.usdot_number || ''],
     ['Home Terminal', carrier?.home_terminal_address || ''],
     ['Main Office', carrier?.main_office_address || ''],
-    ['Tractor / Unit #', firstRecorded('tractor_number')],
-    ['Trailer #', [...new Set(dayEvents.map(e => e.trailer_numbers).filter(Boolean).map(v => String(v).trim()))].join(', ')],
+    ['Tractor / Unit #', dayFields.tractor],
+    ['Trailer #', dayFields.trailer],
   ];
-  const mileageFields = [['Total Miles', totalMilesVal]];
-  if (ds.begin_odometer != null && Number.isFinite(ds.begin_odometer)) mileageFields.push(['Beg. Odometer', String(ds.begin_odometer)]);
-  if (ds.end_odometer != null && Number.isFinite(ds.end_odometer)) mileageFields.push(['End. Odometer', String(ds.end_odometer)]);
-  // Prefer the recorded BOL field; fall back to the legacy remark convention for
-  // logs written before that field existed.
-  mileageFields.push(['Shipping / BOL', firstRecorded('bill_of_lading_number')
-    || [...new Set(dayEvents.map(e => e.remark).filter(r => /bol|ship|commod/i.test(r || '')))].slice(0, 1)[0] || '']);
+  const mileageFields = [['Total Miles', dayFields.totalMiles]];
+  if (dayFields.beginOdometer != null) mileageFields.push(['Beg. Odometer', dayFields.beginOdometer]);
+  if (dayFields.endOdometer != null) mileageFields.push(['End. Odometer', dayFields.endOdometer]);
+  mileageFields.push(['Shipping / BOL', dayFields.bol]);
 
   const drawFieldGrid = (fields, x0, y0, w, cols, rh) => {
     const colW = w / cols;
@@ -281,12 +312,7 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
     doc.text(d.onDutyHours.toFixed(2), cx, recapTop + 12, { align: 'center' });
   });
   doc.setFontSize(6.5);
-  doc.text(
-    historyComplete
-      ? `Used ${cycle.cycleUsedHours.toFixed(2)} hr · Available ${cycle.cycleRemainingHours.toFixed(2)} hr · Back tomorrow ${cycle.returningTomorrowHours.toFixed(2)} hr`
-      : 'Cycle balance unverified - prior duty history required. Per-day On Duty totals above are recorded values only.',
-    M + 2, recapTop + 16
-  );
+  doc.text(recapSummaryLine(cycle, historyComplete), M + 2, recapTop + 16);
   if (historyComplete && cycle.restartApplied && cycle.restartEnd) {
     doc.text(`34-hour restart applied - qualifying rest completed ${new Date(cycle.restartEnd).toLocaleString('en-US', { timeZone: timezone })}`, M + 2, recapTop + 19);
   }

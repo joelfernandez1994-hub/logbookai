@@ -1,3 +1,4 @@
+import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 
 // ---------------------------------------------------------------------------
@@ -69,7 +70,7 @@ function recapDisplay(hos, historyComplete) {
   };
 }
 
-export default function CycleRecap({ hos, historyComplete, agUnavailable = false, timezone, title }) {
+export default function CycleRecap({ hos, historyComplete, agUnavailable = false, timezone, title, subtitle }) {
   const recap = recapDisplay(agUnavailable ? null : hos, historyComplete);
   const cyc = hos?.cycle || {};
   const rows = (!agUnavailable && historyComplete && Array.isArray(cyc.dailyTotals)) ? cyc.dailyTotals : [];
@@ -80,6 +81,7 @@ export default function CycleRecap({ hos, historyComplete, agUnavailable = false
       <div className="font-semibold mb-1">
         {title || `${recap.cycleLimit}-Hour / ${recap.cycleDays}-Day Recap`}
       </div>
+      {subtitle && <div className="text-[10px] text-muted-foreground -mt-1 mb-1.5">{subtitle}</div>}
 
       {rows.length > 0 && (
         <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs mb-2">

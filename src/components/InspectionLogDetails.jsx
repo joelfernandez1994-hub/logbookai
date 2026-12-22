@@ -57,7 +57,8 @@ export default function InspectionLogDetails({ events, dateStr, timezone, dailyS
 
   return (
     <div className="bg-card text-card-foreground rounded-xl p-3 mb-3 text-sm">
-      <div className="font-semibold mb-1">Vehicle, Mileage &amp; Shipping</div>
+      <div className="font-semibold">Vehicle, Mileage &amp; Shipping</div>
+      <div className="text-[10px] text-muted-foreground mb-1">Required log fields (49 CFR 395.8)</div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
         <Field icon={Truck} label="Tractor / Unit #" value={tractor}
           missingHint="Add it in Logs → Edit Log, or set it in More → Equipment." warn />

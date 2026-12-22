@@ -165,6 +165,7 @@ export default function Inspection() {
         historyComplete={historyComplete}
         agUnavailable={!!agClocks.cycle?.unavailable}
         timezone={tz}
+        subtitle="Supplemental — HOS recap, not a required log field"
       />
 
       {/* HOS clocks (split-aware) as of end of selected day */}
