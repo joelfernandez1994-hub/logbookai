@@ -1,7 +1,6 @@
 import { jsPDF } from 'jspdf';
-import { getDailyGrid, computeCycle, computeHOS, fmtHours, fmtDur } from './hosEngine';
+import { getDailyGrid, computeCycle, computeHOS, dateKeyInTz, hasSufficientCycleHistory } from './hosEngine';
 import { labelForIana } from './timezones';
-import { computeDailyMiles } from './tripSync';
 import { claimsOnDate, basisLabel } from './agriculturalClaims';
 
 const STATUS_ROWS = ['OFF_DUTY', 'SLEEPER_BERTH', 'DRIVING', 'ON_DUTY'];
@@ -35,7 +34,7 @@ const REPAIR_LABEL = {
 // FMCSA paper driver's daily log. The 24-hour graph is the visual focus; HOS
 // engine diagnostics live in a separate clean recap below the log.
 // ---------------------------------------------------------------------------
-function drawDay(doc, driver, carrier, events, dateStr, timezone, certification, cycleInfo, isFirst, cycleType, dailySummary, averageMph, claims) {
+function drawDay(doc, driver, carrier, events, dateStr, timezone, certification, isFirst, cycleType, dailySummary, claims) {
   const W = doc.internal.pageSize.getWidth();
   const H = doc.internal.pageSize.getHeight();
   const M = 7; // margin
@@ -44,10 +43,17 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
   let y = M;
 
   const grid = getDailyGrid(events, dateStr, timezone);
-  // Current day evaluates as of now (verified through the last record on a
-  // manual-mode day) — never as a completed day against midnight, which
-  // invalidated the recap the moment the last record ended.
-  const hos = computeHOS(events, cycleType, timezone, grid.isCurrent ? new Date() : grid.dayEnd, { historyComplete: true });
+  // Evaluate the log day at ITS OWN end — one millisecond before the next local
+  // midnight, so the local date key (and therefore the 7/8-day cycle window)
+  // stays on this log date — or as of now for the current day (verified through
+  // the last record on a manual-mode day, never as a completed day against
+  // midnight, which invalidated the recap the moment the last record ended).
+  const evalInstant = grid.isCurrent ? new Date() : new Date(grid.dayEnd.getTime() - 1);
+  // Same sufficiency gate the screens use, so an export never asserts a cycle
+  // balance the recorded history cannot support.
+  const historyComplete = hasSufficientCycleHistory(events, cycleType, driver?.entered_prior_history, timezone, evalInstant);
+  const hos = computeHOS(events, cycleType, timezone, evalInstant, { historyComplete });
+  const cycle = computeCycle(events, cycleType, timezone, evalInstant);
 
   // --- Title bar ---
   doc.setFontSize(15); doc.setFont(undefined, 'bold');
@@ -61,16 +67,32 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
 
   // --- Header grid ---
   // Block 1: 8 identity fields in 4 columns x 2 rows (no license/plate).
-  // Block 2 (mileage strip): Total Miles (always) + Beg./End. Odometer ONLY
-  // when entered + Shipping/BOL, sized to fill the full width so an absent
-  // optional odometer never leaves an empty box on the export. Total Miles is
-  // required and always appears, populated from DailySummary.miles (falling back
-  // to the deterministic driving-hours estimate when no value is stored yet).
+  // Block 2 (mileage strip): Total Miles + Beg./End. Odometer ONLY when entered
+  // + Shipping/BOL, sized to fill the full width so an absent optional odometer
+  // never leaves an empty box on the export.
+  //
+  // Everything here is DAY-SCOPED: the tractor/trailer/BOL actually recorded on
+  // THIS log date, newest record first. The tractor previously came from
+  // `events.flatMap(...).slice(-1)[0]` over the whole newest-first event list,
+  // i.e. the OLDEST event on record — so the export could print a unit number
+  // from weeks ago, or nothing when only recent events carried one. A required
+  // value that was never recorded prints as missing; the export never invents
+  // or estimates a unit number, mileage or shipping document.
   const ds = dailySummary || {};
-  const fbMiles = computeDailyMiles(events, dateStr, timezone, averageMph);
-  const totalMilesVal = (ds.miles != null && Number.isFinite(ds.miles))
-    ? String(Math.round(ds.miles))
-    : (Number.isFinite(fbMiles) ? String(Math.round(fbMiles)) : '0');
+  const dayEvents = events
+    .filter(e => e && e.start_timestamp && dateKeyInTz(new Date(e.start_timestamp), timezone) === dateStr)
+    .sort((a, b) => new Date(b.start_timestamp) - new Date(a.start_timestamp));
+  const firstRecorded = (field) => {
+    for (const e of dayEvents) {
+      const v = e[field];
+      if (v != null && String(v).trim() !== '') return String(v).trim();
+    }
+    return '';
+  };
+  const MISSING_FIELD = 'Missing — driver action required';
+  const totalMilesVal = (ds.miles != null && Number.isFinite(Number(ds.miles)))
+    ? String(Math.round(Number(ds.miles)))
+    : MISSING_FIELD;
   const identityFields = [
     ['Driver', driver?.legal_name || ''],
     ['Date', dateStr],
@@ -78,13 +100,16 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
     ['USDOT', carrier?.usdot_number || ''],
     ['Home Terminal', carrier?.home_terminal_address || ''],
     ['Main Office', carrier?.main_office_address || ''],
-    ['Tractor / Unit #', events.flatMap(e => e.tractor_number ? [e.tractor_number] : []).slice(-1)[0] || ''],
-    ['Trailer #', [...new Set(events.map(e => e.trailer_numbers).filter(Boolean))].join(', ')],
+    ['Tractor / Unit #', firstRecorded('tractor_number')],
+    ['Trailer #', [...new Set(dayEvents.map(e => e.trailer_numbers).filter(Boolean).map(v => String(v).trim()))].join(', ')],
   ];
   const mileageFields = [['Total Miles', totalMilesVal]];
   if (ds.begin_odometer != null && Number.isFinite(ds.begin_odometer)) mileageFields.push(['Beg. Odometer', String(ds.begin_odometer)]);
   if (ds.end_odometer != null && Number.isFinite(ds.end_odometer)) mileageFields.push(['End. Odometer', String(ds.end_odometer)]);
-  mileageFields.push(['Shipping / BOL', [...new Set(events.map(e => e.remark).filter(r => /bol|ship|commod/i.test(r || '')))].slice(0, 1)[0] || '']);
+  // Prefer the recorded BOL field; fall back to the legacy remark convention for
+  // logs written before that field existed.
+  mileageFields.push(['Shipping / BOL', firstRecorded('bill_of_lading_number')
+    || [...new Set(dayEvents.map(e => e.remark).filter(r => /bol|ship|commod/i.test(r || '')))].slice(0, 1)[0] || '']);
 
   const drawFieldGrid = (fields, x0, y0, w, cols, rh) => {
     const colW = w / cols;
@@ -106,7 +131,9 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
   const hdrRowH = 7;
   const idH = drawFieldGrid(identityFields, M, y, PW, 4, hdrRowH);
   y += idH + 1.5;
-  const milH = drawFieldGrid(mileageFields, M, y, PW, mileageFields.length, hdrRowH);
+  // Taller row: a "Missing — driver action required" value wraps to two lines
+  // and must stay inside its cell.
+  const milH = drawFieldGrid(mileageFields, M, y, PW, mileageFields.length, 10);
   y += milH + 2.5;
 
   // --- 24-hour graph (main focus) ---
@@ -192,7 +219,7 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
   doc.setLineWidth(0.2); doc.line(M, y + 2.2, W - M, y + 2.2);
   y += 4.5;
   doc.setFontSize(6.8);
-  const remLimit = Math.min(grid.remarks.length, Math.floor((H - M - 34 - y) / 3.4));
+  const remLimit = Math.min(grid.remarks.length, Math.floor((H - M - 46 - y) / 3.4));
   grid.remarks.slice(0, remLimit).forEach((r) => {
     const t = r.time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: timezone });
     const line = `${t}  —  ${STATUS_LABELS[r.status]}${r.remark ? ' — ' + r.remark : ''}  —  ${[r.city, r.state].filter(Boolean).join(', ')}`;
@@ -235,9 +262,38 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
     });
   }
 
-  // --- Certification (HOS Recap intentionally omitted from the daily PDF;
-  // cycle/HOS calculations remain available in the app dashboard) ---
-  let cy = Math.max(y + 4, H - 18);
+  // --- HOS recap (49 CFR 395.8) — the 60/7 or 70/8 rolling recap the paper
+  // log carries. Drawn from the SAME engine result the app shows, so the export
+  // and the Inspection screen can never disagree. When the recorded history
+  // cannot support a balance it prints as unverified instead of a number. ---
+  const recapH = 21;
+  const certH = 18;
+  const recapTop = Math.max(y + 3, H - M - certH - recapH);
+  doc.setLineWidth(0.2); doc.rect(M, recapTop, PW, recapH);
+  doc.setFontSize(7.5); doc.setFont(undefined, 'bold');
+  doc.text(`${cycle.cycleLimit}-Hour / ${cycle.cycleDays}-Day Recap`, M + 2, recapTop + 4);
+  doc.setFont(undefined, 'normal');
+  const recapDays = Array.isArray(cycle.dailyTotals) ? cycle.dailyTotals : [];
+  const recapCellW = (PW - 4) / Math.max(1, recapDays.length);
+  doc.setFontSize(6);
+  recapDays.forEach((d, i) => {
+    const cx = M + 2 + i * recapCellW + recapCellW / 2;
+    doc.text(`${d.date.slice(5, 7)}/${d.date.slice(8, 10)}`, cx, recapTop + 8, { align: 'center' });
+    doc.text(d.onDutyHours.toFixed(2), cx, recapTop + 12, { align: 'center' });
+  });
+  doc.setFontSize(6.5);
+  doc.text(
+    historyComplete
+      ? `Used ${cycle.cycleUsedHours.toFixed(2)} hr · Available ${cycle.cycleRemainingHours.toFixed(2)} hr · Back tomorrow ${cycle.returningTomorrowHours.toFixed(2)} hr`
+      : 'Cycle balance unverified - prior duty history required. Per-day On Duty totals above are recorded values only.',
+    M + 2, recapTop + 16
+  );
+  if (historyComplete && cycle.restartApplied && cycle.restartEnd) {
+    doc.text(`34-hour restart applied - qualifying rest completed ${new Date(cycle.restartEnd).toLocaleString('en-US', { timeZone: timezone })}`, M + 2, recapTop + 19);
+  }
+
+  // --- Certification ---
+  let cy = Math.max(recapTop + recapH + 2, H - 18);
   doc.setLineWidth(0.2); doc.line(M, cy, W - M, cy);
   doc.setFontSize(7.5);
   doc.setFont(undefined, 'bold'); doc.text('Driver Certification:', M, cy + 4); doc.setFont(undefined, 'normal');

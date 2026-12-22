@@ -25,7 +25,7 @@
 // and driving time moving forward as the tiebreak.
 // ============================================================================
 
-import { normalizedSegments, dailyTotals as canonicalDailyTotals, validateTimeline, findPartialHosAnchor } from './timelineEngine';
+import { normalizedSegments, dailyTotals as canonicalDailyTotals, validateTimeline, findPartialHosAnchor, nextLocalMidnightInTz } from './timelineEngine';
 
 const MS = {
   MINUTE: 60 * 1000,
@@ -83,6 +83,23 @@ export function startOfDayInTz(date, timezone) {
 export function dateKeyInTz(date, timezone) {
   const d = date instanceof Date ? date : new Date(date);
   return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+
+// Shift a local YYYY-MM-DD date key by whole CALENDAR days. Deliberately not
+// `midnight - n * 24h`: a DST transition makes one local day 23 or 25 hours
+// long, and 24-hour arithmetic then lands an hour either side of midnight —
+// producing a duplicate date key, a missing one, and hours counted in the
+// wrong day (or counted twice). Every 7/8-day cycle window walks its days
+// with this helper so the recap is DST-correct.
+export function shiftDateKey(dateKey, deltaDays) {
+  const [y, m, d] = String(dateKey).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+// The instant of local midnight for a YYYY-MM-DD date key in `timezone`.
+export function localDayStart(dateKey, timezone) {
+  return startOfDayInTz(new Date(`${dateKey}T12:00:00Z`), timezone);
 }
 
 // ---------------------------------------------------------------------------
@@ -729,33 +746,67 @@ export function compute30MinBreak(segments, now = new Date()) {
 // 60/7 and 70/8 CYCLE — total ON_DUTY + DRIVING across the lookback window.
 // Based on actuals; NOT reduced by split-sleeper treatment.
 // ---------------------------------------------------------------------------
-export function getDailyTotals(segments, timezone, numDays, now = new Date()) {
-  const today = startOfDayInTz(now, timezone);
+// Daily On-Duty (Driving + On Duty Not Driving) totals for the last `numDays`
+// local calendar days ending on `now`'s local date.
+//
+// Day boundaries are resolved per CALENDAR DATE (shiftDateKey → local midnight
+// → next local midnight), never as midnight ± 24h, so a DST transition inside
+// the window cannot shift a day's window by an hour, duplicate a date key, or
+// count the same hour twice. `opts.notBeforeMs` clips the window's start (used
+// for a qualifying 34-hour restart: nothing before the restart counts).
+export function getDailyTotals(segments, timezone, numDays, now = new Date(), opts = {}) {
+  const t = now instanceof Date ? now : new Date(now);
+  const notBeforeMs = Number.isFinite(opts.notBeforeMs) ? opts.notBeforeMs : null;
+  const todayKey = dateKeyInTz(t, timezone);
   const totals = [];
   for (let i = numDays - 1; i >= 0; i--) {
-    const dayStart = new Date(today.getTime() - i * 24 * 3600000);
-    const dayEnd = new Date(dayStart.getTime() + 24 * 3600000);
+    const key = shiftDateKey(todayKey, -i);
+    const dayStart = localDayStart(key, timezone);
+    const dayEnd = nextLocalMidnightInTz(key, timezone);
+    // A day window never starts before the restart boundary. It is not
+    // clamped to `now`: normalized segments already stop at `now` (an ongoing
+    // status ends there and future-started events are excluded), so clamping
+    // here would only truncate a PAST day's window when the caller evaluates
+    // that day at a mid-day instant.
+    const fromMs = notBeforeMs != null ? Math.max(dayStart.getTime(), notBeforeMs) : dayStart.getTime();
+    const toMs = dayEnd.getTime();
     let onDuty = 0, driving = 0, offDuty = 0, sleeper = 0;
-    for (const seg of segments) {
-      if (seg.end <= dayStart || seg.start >= dayEnd) continue;
-      const s = seg.start < dayStart ? dayStart : seg.start;
-      const e = seg.end > dayEnd ? dayEnd : seg.end;
-      const d = e - s;
-      if (d <= 0) continue;
-      if (seg.duty_status === 'DRIVING') { driving += d; onDuty += d; }
-      else if (seg.duty_status === 'ON_DUTY') { onDuty += d; }
-      else if (seg.duty_status === 'OFF_DUTY') { offDuty += d; }
-      else if (seg.duty_status === 'SLEEPER_BERTH') { sleeper += d; }
+    if (toMs > fromMs) {
+      for (const seg of segments) {
+        const ss = Math.max(seg.start.getTime(), fromMs);
+        const ee = Math.min(seg.end.getTime(), toMs);
+        const d = ee - ss;
+        if (d <= 0) continue;
+        if (seg.duty_status === 'DRIVING') { driving += d; onDuty += d; }
+        else if (seg.duty_status === 'ON_DUTY') { onDuty += d; }
+        else if (seg.duty_status === 'OFF_DUTY') { offDuty += d; }
+        else if (seg.duty_status === 'SLEEPER_BERTH') { sleeper += d; }
+      }
     }
     totals.push({
-      date: dateKeyInTz(dayStart, timezone),
+      date: key,
       onDutyHours: onDuty / MS.HOUR,
       drivingHours: driving / MS.HOUR,
       offDutyHours: offDuty / MS.HOUR,
       sleeperHours: sleeper / MS.HOUR,
+      isToday: key === todayKey,
     });
   }
   return totals;
+}
+
+// The most recent COMPLETED qualifying 34-hour restart (49 CFR 395.3(c)):
+// 34 or more consecutive hours Off Duty / Sleeper Berth. buildRestBlocks only
+// merges contiguously recorded rest, so an unlogged stretch can never be
+// counted as a restart — it is verified rest or it is not a restart at all.
+export function findLastQualifyingRestart(segments, now = new Date()) {
+  const t = now instanceof Date ? now : new Date(now);
+  const blocks = buildRestBlocks(segments || []);
+  let last = null;
+  for (const b of blocks) {
+    if (b.duration >= MS.RESTART && b.end.getTime() <= t.getTime()) last = b;
+  }
+  return last;
 }
 
 // RECORDED-TODAY SUBTOTAL — the sum of SAVED Driving + On-Duty time actually
@@ -768,7 +819,9 @@ export function getDailyTotals(segments, timezone, numDays, now = new Date()) {
 export function computeRecordedToday(rawEvents, timezone, now = new Date()) {
   const t = now instanceof Date ? now : new Date(now);
   const dayStart = startOfDayInTz(t, timezone);
-  const dayEnd = new Date(dayStart.getTime() + 24 * 3600000);
+  // Next LOCAL midnight, not +24h — a DST-transition day is 23 or 25 hours
+  // long and the last (or extra) hour must not be dropped or double-counted.
+  const dayEnd = nextLocalMidnightInTz(dateKeyInTz(t, timezone), timezone);
   const segs = normalizedSegments(rawEvents, t);
   let onDutyMs = 0;
   for (const seg of segs) {
@@ -790,11 +843,29 @@ export function computeCycle(eventsOrSegments, cycleType, timezone, now = new Da
   // (string - string = NaN), which is what produced the recap's phantom
   // "Today: 0.00 hr" (NaN coerced to 0 at the display). Normalization is
   // idempotent for segments already normalized.
+  const t = now instanceof Date ? now : new Date(now);
   const input = eventsOrSegments || [];
-  const segments = input.some((s) => s && s.start_timestamp) ? normalizedSegments(input, now) : input;
-  const totals = getDailyTotals(segments, timezone, cycle.days, now);
-  const cycleUsed = totals.reduce((sum, t) => sum + t.onDutyHours, 0);
+  const segments = input.some((s) => s && s.start_timestamp) ? normalizedSegments(input, t) : input;
+
+  // Nominal window: the last `cycle.days` local calendar days, ending today.
+  const windowStartMs = localDayStart(shiftDateKey(dateKeyInTz(t, timezone), -(cycle.days - 1)), timezone).getTime();
+
+  // 34-HOUR RESTART (49 CFR 395.3(c)): a VERIFIED qualifying 34-hour rest
+  // inside the window restarts the accumulation — hours worked before its end
+  // no longer count, so the driver's cycle balance returns to the full limit.
+  // Without this the cycle kept charging the driver for pre-restart days and
+  // understated available hours. Only contiguously recorded rest qualifies
+  // (see findLastQualifyingRestart); an unlogged stretch is never a restart.
+  const restart = findLastQualifyingRestart(segments, t);
+  const restartEndMs = restart && restart.end.getTime() > windowStartMs ? restart.end.getTime() : null;
+  const effectiveStartMs = restartEndMs != null ? restartEndMs : windowStartMs;
+
+  const totals = getDailyTotals(segments, timezone, cycle.days, t, { notBeforeMs: effectiveStartMs });
+  const cycleUsed = totals.reduce((sum, d) => sum + d.onDutyHours, 0);
   const cycleRemaining = Math.max(0, cycle.limit - cycleUsed);
+  // "Hours returning after midnight" = the hours the OLDEST day of the window
+  // stops counting tomorrow. Days before a restart contribute 0, so nothing
+  // returns from them — the balance simply stays where the restart put it.
   const oldestDayHours = totals[0] ? totals[0].onDutyHours : 0;
   const returningTomorrow = Math.max(0, cycle.limit - (cycleUsed - oldestDayHours));
   return {
@@ -805,7 +876,10 @@ export function computeCycle(eventsOrSegments, cycleType, timezone, now = new Da
     cycleRemainingHours: cycleRemaining,
     returningTomorrowHours: returningTomorrow,
     dailyTotals: totals,
-    recordedTodayHours: computeRecordedToday(segments, timezone, now),
+    windowStart: new Date(effectiveStartMs),
+    restartApplied: restartEndMs != null,
+    restartEnd: restartEndMs != null ? new Date(restartEndMs) : null,
+    recordedTodayHours: computeRecordedToday(segments, timezone, t),
     historyComplete: true,
   };
 }
@@ -821,11 +895,17 @@ export function computeCycle(eventsOrSegments, cycleType, timezone, now = new Da
 export function hasSufficientCycleHistory(rawEvents, cycleType, enteredPriorHistory, timezone, now = new Date()) {
   if (enteredPriorHistory) return true;
   const cycle = CYCLES[cycleType] || CYCLES['70_8'];
-  const segments = normalizeEvents(rawEvents, now);
+  const t = now instanceof Date ? now : new Date(now);
+  const segments = normalizeEvents(rawEvents, t);
   if (!segments.length) return false;
-  const windowStart = startOfDayInTz(now, timezone).getTime() - (cycle.days - 1) * 24 * 3600000;
+  const windowStartMs = localDayStart(shiftDateKey(dateKeyInTz(t, timezone), -(cycle.days - 1)), timezone).getTime();
+  // A verified 34-hour restart inside the window restarts the accumulation:
+  // history before it can no longer affect the balance, so the cycle IS
+  // verified from the restart's end even without older records on file.
+  const restart = findLastQualifyingRestart(segments, t);
+  if (restart && restart.end.getTime() > windowStartMs) return true;
   const earliest = segments.reduce((min, s) => (s.start.getTime() < min ? s.start.getTime() : min), segments[0].start.getTime());
-  return earliest <= windowStart;
+  return earliest <= windowStartMs;
 }
 
 // ---------------------------------------------------------------------------

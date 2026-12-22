@@ -16,63 +16,8 @@ import { Button } from '@/components/ui/button';
 import { ChevronLeft, ChevronRight, Share2, X, ShieldCheck } from 'lucide-react';
 import TimezoneIndicator from '@/components/TimezoneIndicator';
 import CurrentAvailabilityNotice from '@/components/CurrentAvailabilityNotice';
-
-const STATUS_LABELS = { OFF_DUTY: 'Off Duty', SLEEPER_BERTH: 'Sleeper', DRIVING: 'Driving', ON_DUTY: 'On Duty' };
-
-// Format a finite number of hours as "X hr YY min". Non-finite (NaN/undefined)
-// renders as '--' — never a false "0 hr 00 min" — so placeholder/uncalculated
-// values cannot masquerade as a real zero on the Recap card.
-const fmtHM = (h) => {
-  if (!Number.isFinite(h)) return '--';
-  const totalMin = Math.round(h * 60);
-  return `${Math.floor(totalMin / 60)} hr ${String(totalMin % 60).padStart(2, '0')} min`;
-};
-
-// ---------------------------------------------------------------------------
-// recapDisplay — PRESENTATION HELPER ONLY.
-// Performs no HOS or cycle calculation of its own. It only reads numbers that
-// computeHOS() has already produced on hosForDay.cycle and formats/gates them
-// using the SAME three-state contract as the canonical deriveHosDisplay:
-//   state ∈ {'unavailable','unverified','real','exhausted'}
-// Because computeHOS is gated by validateTimeline, an invalid timeline makes
-// hosForDay.cycle carry the same unavailable state as hosDisplay.cycle, so
-// Used and Available on the Recap can never disagree.
-// ---------------------------------------------------------------------------
-const UNAVAILABLE = { value: '--', note: 'Unavailable until timeline is valid', state: 'unavailable' };
-const UNVERIFIED = { value: '--', note: 'Cycle unverified — prior history needed', state: 'unverified' };
-
-function recapDisplay(hosForDay, historyComplete) {
-  const cyc = hosForDay?.cycle || {};
-  const cycleLimit = Number.isFinite(cyc.cycleLimit) ? cyc.cycleLimit : (cyc.cycleType === '60_7' ? 60 : 70);
-  const cycleDays = Number.isFinite(cyc.cycleDays) ? cyc.cycleDays : (cyc.cycleType === '60_7' ? 7 : 8);
-
-  const valid = !!(hosForDay?.calculable && hosForDay?.validity?.valid);
-  if (!valid) {
-    return { used: UNAVAILABLE, available: UNAVAILABLE, today: UNAVAILABLE, returningTomorrow: UNAVAILABLE, cycleLimit, cycleDays };
-  }
-  if (!historyComplete) {
-    return { used: UNVERIFIED, available: UNVERIFIED, today: UNVERIFIED, returningTomorrow: UNVERIFIED, cycleLimit, cycleDays };
-  }
-
-  const usedH = Number.isFinite(cyc.cycleUsedHours) ? cyc.cycleUsedHours : 0;
-  const remH = Number.isFinite(cyc.cycleRemainingHours) ? cyc.cycleRemainingHours : 0;
-  const retH = Number.isFinite(cyc.returningTomorrowHours) ? cyc.returningTomorrowHours : NaN;
-  const totals = Array.isArray(cyc.dailyTotals) ? cyc.dailyTotals : [];
-  const todayH = totals.length ? totals[totals.length - 1]?.onDutyHours : NaN;
-  const exhausted = remH <= 0;
-  const usedNote = `${fmtHM(usedH)} used`;
-
-  return {
-    used: { value: fmtHM(usedH), note: '', state: 'real' },
-    available: exhausted
-      ? { value: '0 hr 00 min', note: usedNote, state: 'exhausted' }
-      : { value: fmtHM(remH), note: usedNote, state: 'real' },
-    today: { value: fmtHM(todayH), note: '', state: 'real' },
-    returningTomorrow: { value: fmtHM(retH), note: '', state: 'real' },
-    cycleLimit,
-    cycleDays,
-  };
-}
+import InspectionLogDetails from '@/components/InspectionLogDetails';
+import CycleRecap from '@/components/CycleRecap';
 
 export default function Inspection() {
   const { t } = useTranslation();
@@ -119,7 +64,12 @@ export default function Inspection() {
   // days still evaluate at their real day-end.
   const [inspNow, setInspNow] = useState(new Date());
   useEffect(() => { const t2 = setTimeout(() => setInspNow(new Date()), 30000); return () => clearTimeout(t2); }, [inspNow]);
-  const hosEvalNow = grid.isCurrent ? inspNow : grid.dayEnd;
+  // A completed day is evaluated one millisecond BEFORE the next local
+  // midnight. `grid.dayEnd` IS that next midnight, so its local date key is the
+  // FOLLOWING day — evaluating exactly at dayEnd shifted the 7/8-day cycle
+  // window (and the day's coverage validation) one day forward, which is why a
+  // past day's recap could show an empty "tomorrow" row and a missing real one.
+  const hosEvalNow = grid.isCurrent ? inspNow : new Date(grid.dayEnd.getTime() - 1);
   const hosForDay = useMemo(() => computeHOS(events, cycleType, tz, hosEvalNow, { historyComplete }), [events, cycleType, tz, hosEvalNow, historyComplete]);
   const hosDisplay = useMemo(() => deriveHosDisplay(hosForDay, historyComplete), [hosForDay, historyComplete]);
   // Agricultural claims: same shared availability determination as Today and
@@ -129,8 +79,10 @@ export default function Inspection() {
   const agClocks = agEval?.clocks || {};
   const agDriveOff = !!agClocks.driving?.unavailable;
   const agWindowOff = !!agClocks.window14?.unavailable;
-  const recap = useMemo(() => recapDisplay(agClocks.cycle?.unavailable ? null : hosForDay, historyComplete), [hosForDay, historyComplete, agClocks]);
   const cert = certifications.find(c => c.log_date === selectedKey && !c.is_superseded);
+  const selectedSummary = useMemo(
+    () => (dailySummaries || []).find(s => s && s.log_date === selectedKey) || null,
+    [dailySummaries, selectedKey]);
 
   const allDates = useMemo(() => Array.from(new Set((events || []).map(e => e.log_date).filter(Boolean))).sort(), [events]);
 
@@ -159,6 +111,15 @@ export default function Inspection() {
         <div className="text-muted-foreground text-xs">{carrier?.home_terminal_address}</div>
         <div className="mt-1"><TimezoneIndicator tz={tz} /></div>
       </div>
+
+      {/* Required identification / mileage / shipping fields for this log day
+          (49 CFR §395.8). Read-only: missing values are reported, never filled. */}
+      <InspectionLogDetails
+        events={events}
+        dateStr={selectedKey}
+        timezone={tz}
+        dailySummary={selectedSummary}
+      />
 
       {/* Day navigation */}
       <div className="flex items-center justify-between mb-3">
@@ -191,28 +152,15 @@ export default function Inspection() {
           verified through the last record; current availability is withheld. */}
       <CurrentAvailabilityNotice hos={hosForDay} tz={tz} />
 
-      {/* Recap — all values sourced from hosForDay.cycle via recapDisplay */}
-      <div className="bg-card text-card-foreground rounded-xl p-3 mb-3 text-sm">
-        <div className="font-semibold mb-1">{recap.cycleLimit}-Hour / {recap.cycleDays}-Day Recap</div>
-        <div className="grid grid-cols-2 gap-1 text-xs text-muted-foreground">
-          <div>
-            <div>Used: {recap.used.value}</div>
-            {recap.used.note && <div className="text-muted-foreground text-[11px]">{recap.used.note}</div>}
-          </div>
-          <div>
-            <div>Available: {recap.available.value}</div>
-            {recap.available.note && <div className="text-muted-foreground text-[11px]">{recap.available.note}</div>}
-          </div>
-          <div>
-            <div>Today: {recap.today.value}</div>
-            {recap.today.note && <div className="text-muted-foreground text-[11px]">{recap.today.note}</div>}
-          </div>
-          <div>
-            <div>Back tomorrow: {recap.returningTomorrow.value}</div>
-            {recap.returningTomorrow.note && <div className="text-muted-foreground text-[11px]">{recap.returningTomorrow.note}</div>}
-          </div>
-        </div>
-      </div>
+      {/* Recap — every value comes from hosForDay.cycle (the same engine result
+          Today and Logs read), including the per-day On Duty rows and any
+          qualifying 34-hour restart the engine applied. */}
+      <CycleRecap
+        hos={hosForDay}
+        historyComplete={historyComplete}
+        agUnavailable={!!agClocks.cycle?.unavailable}
+        timezone={tz}
+      />
 
       {/* HOS clocks (split-aware) as of end of selected day */}
       <div className="bg-card text-card-foreground rounded-xl p-3 mb-3 text-sm">
