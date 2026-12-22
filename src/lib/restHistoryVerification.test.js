@@ -45,15 +45,34 @@ describe('verifyRestHistory — verified classifications', () => {
   });
 
   it('a valid split-sleeper anchor verifies as split_sleeper', () => {
+    // A genuine split: 2.5h off duty + 7.5h in the sleeper berth (10h
+    // combined, one period ≥7h in the sleeper). No 10-hour reset exists in
+    // this record, so the pair is what anchors the clocks.
+    const events = [
+      ev('OFF_DUTY', '2026-10-15T00:00:00Z', '2026-10-15T02:30:00Z'),
+      ev('DRIVING', '2026-10-15T02:30:00Z', '2026-10-15T06:00:00Z'),
+      ev('SLEEPER_BERTH', '2026-10-15T06:00:00Z', '2026-10-15T13:30:00Z'), // ≥7h
+      ev('DRIVING', '2026-10-15T13:30:00Z', '2026-10-15T15:00:00Z'),
+    ];
+    const v = verifyRestHistory(events, { tz: 'UTC', asOf: '2026-10-15T15:00:00Z' });
+    expect(v.verified).toBe(true);
+    expect(v.kind).toBe('split_sleeper');
+  });
+
+  it('a completed 10-hour rest is a full reset, never re-paired into a split', () => {
+    // The same shape, but with a real 10-hour break: the full reset at 10:00
+    // already restarted the duty period, so the later 7.5h sleeper must NOT be
+    // paired with it — pairing would hand back a fresh 11/14-hour clock the
+    // driver is not entitled to.
     const events = [
       ev('OFF_DUTY', '2026-10-15T00:00:00Z', '2026-10-15T10:00:00Z'),
       ev('DRIVING', '2026-10-15T10:00:00Z', '2026-10-15T14:00:00Z'),
-      ev('SLEEPER_BERTH', '2026-10-15T14:00:00Z', '2026-10-15T21:30:00Z'), // ≥7h
+      ev('SLEEPER_BERTH', '2026-10-15T14:00:00Z', '2026-10-15T21:30:00Z'),
       ev('DRIVING', '2026-10-15T21:30:00Z', '2026-10-15T23:00:00Z'),
     ];
     const v = verifyRestHistory(events, { tz: 'UTC', asOf: '2026-10-15T23:00:00Z' });
     expect(v.verified).toBe(true);
-    expect(v.kind).toBe('split_sleeper');
+    expect(v.kind).toBe('full_reset');
   });
 
   it('no driving at/before the evaluation point → verified, no_driving', () => {

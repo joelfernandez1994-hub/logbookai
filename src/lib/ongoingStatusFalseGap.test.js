@@ -32,6 +32,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@/api/base44Client', () => ({ base44: { entities: {} } }));
 import { validateTimeline } from './timelineEngine';
 import { findTimelineGaps } from './tripSync';
+import { computeHOS } from './hosEngine';
 
 const TZ = 'America/New_York';
 const DAY = '2026-09-07';
@@ -70,10 +71,25 @@ describe('control — a genuinely CLOSED last record still reports a real traili
   ];
   const now = new Date(`${DAY}T14:09:00.000Z`); // ~9h54m after the last record closed
 
-  it('validateTimeline: still flags the elapsed gap and stays invalid', () => {
+  // A closed tail on the CURRENT day is a recordkeeping condition, not a
+  // calculation-blocking defect (approved Manual Mode contract): the clocks
+  // stay calculable through the last verified record and CURRENT availability
+  // is withheld instead of being reported as permission to drive. A past day's
+  // short tail, and a hole BETWEEN records, still block as before.
+  it('validateTimeline: a closed current-day tail is a warning, not a blocking gap', () => {
     const v = validateTimeline(events, { now, dateStr: DAY, timezone: TZ });
-    expect(v.hasElapsedGap).toBe(true);
-    expect(v.valid).toBe(false);
+    expect(v.hasElapsedGap).toBe(false);
+    expect(v.hasTrailingGap).toBe(true);
+    expect(v.valid).toBe(true);
+    expect(v.issues.some((i) => i.type === 'trailing_gap')).toBe(true);
+    expect(v.lastCoveredMs).toBe(Date.parse(`${DAY}T10:15:30.000Z`));
+  });
+
+  it('computeHOS: current availability is withheld, verified only through the last record', () => {
+    const hos = computeHOS(events, '70_8', TZ, now, { historyComplete: true });
+    expect(hos.availability.status).toBe('verified_through');
+    expect(hos.availability.lastVerifiedAt.toISOString()).toBe(`${DAY}T10:15:30.000Z`);
+    expect(hos.availability.unverifiedIntervalMs).toBe(now.getTime() - Date.parse(`${DAY}T10:15:30.000Z`));
   });
 
   it('findTimelineGaps: still reports the real trailing gap', () => {

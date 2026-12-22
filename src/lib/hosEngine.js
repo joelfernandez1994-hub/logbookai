@@ -1140,7 +1140,15 @@ export function fmtHoursShort(ms) {
 // ---------------------------------------------------------------------------
 export function computeHOS(rawEvents, cycleType, timezone, now = new Date(), opts = {}) {
   const validity = validateTimeline(rawEvents, { now, dateStr: dateKeyInTz(now, timezone), timezone });
-  if (!validity.valid) {
+  // ZERO RECORDS — nothing has been logged, so there is no verified history to
+  // anchor a 10-hour reset, a 14-hour window, or a cycle balance. An empty
+  // timeline used to fall through to the trailing-gap path, which anchored
+  // "verified through" at the start of the local day and then reported a full
+  // 11h/14h/70h as though a reset had already occurred — permission to drive
+  // invented from nothing. No records means UNDETERMINED. Nothing here fills
+  // time, assumes Off Duty, or grants a fresh window.
+  const noRecords = (validity.segments || []).length === 0;
+  if (!validity.valid || noRecords) {
     // A gap or conflict ANYWHERE in the day makes the numeric HOS clocks
     // untrustworthy (correctly kept unavailable below) — but "what is my
     // status right now" is a much weaker question that doesn't depend on the
@@ -1163,7 +1171,7 @@ export function computeHOS(rawEvents, cycleType, timezone, now = new Date(), opt
     // data conflicts (duplicates, same-start, negative durations) never take
     // this path, and default callers (proposals, compliance, inspection)
     // are unchanged — only consumers passing allowPartial see it.
-    if (opts.allowPartial) {
+    if (opts.allowPartial && !noRecords) {
       const anchor = findPartialHosAnchor(rawEvents, now, timezone);
       if (anchor && anchor.instant.getTime() < nowMsInvalid) {
         const partial = computeHOS(rawEvents, cycleType, timezone, anchor.instant, { ...opts, allowPartial: false });
@@ -1200,7 +1208,11 @@ export function computeHOS(rawEvents, cycleType, timezone, now = new Date(), opt
       restart: { completed: null, inProgress: null },
       split: { status: 'none', note: 'Timeline correction required.' },
       availability: { status: 'unverified', lastVerifiedAt: null },
-      historyComplete: false,
+      // Declared prior history describes the CYCLE balance only; it says
+      // nothing about a current duty period, so with no records the clocks
+      // stay unavailable — but a driver who declared their history is not
+      // additionally mislabelled as having unverified history.
+      historyComplete: noRecords ? opts.historyComplete !== false : false,
     };
   }
   const segments = validity.segments;
