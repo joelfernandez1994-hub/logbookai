@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { getDailyGrid, computeCycle, computeHOS, dateKeyInTz, hasSufficientCycleHistory } from './hosEngine';
+import { getDailyGrid, computeCycle, dateKeyInTz, hasSufficientCycleHistory } from './hosEngine';
 import { labelForIana } from './timezones';
 import { claimsOnDate, basisLabel } from './agriculturalClaims';
 
@@ -52,7 +52,6 @@ function drawDay(doc, driver, carrier, events, dateStr, timezone, certification,
   // Same sufficiency gate the screens use, so an export never asserts a cycle
   // balance the recorded history cannot support.
   const historyComplete = hasSufficientCycleHistory(events, cycleType, driver?.entered_prior_history, timezone, evalInstant);
-  const hos = computeHOS(events, cycleType, timezone, evalInstant, { historyComplete });
   const cycle = computeCycle(events, cycleType, timezone, evalInstant);
 
   // --- Title bar ---
@@ -313,8 +312,10 @@ export function generateLogsPdf(driver, carrier, events, dateStrs, timezone, cer
   const dsByDate = new Map((options.dailySummaries || []).map(d => [d.log_date, d]));
   dateStrs.forEach((dateStr, i) => {
     const cert = certifications.find(c => c.log_date === dateStr && !c.is_superseded);
-    const cycle = computeCycle(events, cycleType, timezone, new Date(dateStr + 'T12:00:00'));
-    drawDay(doc, driver, carrier, events, dateStr, timezone, cert, cycle, i === 0, cycleType, dsByDate.get(dateStr), options.averageMph, options.claims);
+    // The cycle/recap for each day is computed INSIDE drawDay, at that log
+    // date's own evaluation instant — a fixed local-noon Date here evaluated
+    // the wrong day's window for any timezone offset that crossed midnight.
+    drawDay(doc, driver, carrier, events, dateStr, timezone, cert, i === 0, cycleType, dsByDate.get(dateStr), options.claims);
   });
 
   if (options.includeDvir && options.dvirs && options.dvirs.length) {

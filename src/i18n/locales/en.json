@@ -53,6 +53,7 @@
     "viewInspectionHistory": "View inspection history →",
     "restartInProgress": "34-Hour Restart In Progress",
     "restartStatus": "Elapsed {{elapsed}} · {{remaining}} remaining · est. {{eta}}",
+    "restartApplied": "34-hour restart applied — qualifying rest completed {{time}}. Hours worked before it no longer count toward the cycle.",
     "splitSleeperActive": "Split Sleeper Active",
     "splitSleeperAvailable": "Split Sleeper Available",
     "optional": "Optional",
@@ -82,6 +83,7 @@
     "eightHourRule": "8-hr driving rule",
     "hoursLeft": "{{hours}} hr left",
     "usedBackTomorrow": "{{used}} used · {{back}} back tomorrow",
+    "cycleUnverified": "Cycle unverified — prior history needed",
     "noTourStarted": "No tour started yet"
   },
   "settings": {

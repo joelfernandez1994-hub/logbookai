@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { dutyStatusLabel } from '@/i18n';
 import { useDriverData } from '@/hooks/useDriverData';
-import { computeHOS, computeCycle, computeRecordedToday, dateKeyInTz, fmtHours, hasSufficientCycleHistory } from '@/lib/hosEngine';
+import { computeHOS, computeCycle, computeRecordedToday, dateKeyInTz, fmtHours, hasSufficientCycleHistory, shiftDateKey } from '@/lib/hosEngine';
 import { validateTimeline, startOfDayInTz } from '@/lib/timelineEngine';
 import { verifyRestHistory, isStaleRestHistoryNote } from '@/lib/restHistoryVerification';
 import RestHistoryNotice from '@/components/RestHistoryNotice';
@@ -163,12 +163,12 @@ export default function Logs() {
   const cert = certifications.find(c => c.log_date === dateStr && !c.is_superseded);
   const isCertified = !!cert;
 
+  // Calendar-date walk (not now − n×24h): across a DST change the 24-hour form
+  // can repeat or skip a local date, hiding one day from the strip.
   const dayKeys = useMemo(() => {
     const days = [];
-    for (let i = 0; i < 8; i++) {
-      const d = new Date(Date.now() - i * 24 * 3600000);
-      days.push(dateKeyInTz(d, tz));
-    }
+    const todayKey = dateKeyInTz(new Date(), tz);
+    for (let i = 0; i < 8; i++) days.push(shiftDateKey(todayKey, -i));
     return days;
   }, [tz]);
 

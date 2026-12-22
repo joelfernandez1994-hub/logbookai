@@ -298,6 +298,11 @@ export default function Today() {
   };
 
   const restartProgress = hos.restart.inProgress && !hosEff.restart.agriculturalUnavailable ? hos.restart.inProgress : null;
+  // The cycle balance is only shown when the recorded history can support it —
+  // the SAME gate Inspection, Logs, Compliance and the AI already apply. Today
+  // was the one surface that printed a number from partial history, so the same
+  // cycle read differently here and in Inspection.
+  const cycleUsable = hos.calculable && !hosEff.cycle.agriculturalUnavailable && historyComplete;
 
   return (
     <PullToRefresh onRefresh={reload} className="px-4 pt-6">
@@ -419,10 +424,10 @@ export default function Today() {
           sublabel={hos.calculable && !hosEff.break30.agriculturalUnavailable ? (hosEff.break30.breakRequired ? t('hos.breakRequiredNow') : t('hos.eightHourRule')) : (hosEff.break30.agriculturalUnavailable ? t('agricultural.clockUnavailableShort') : t('hos.unavailable'))}
           note={clockNote && !hosEff.break30.agriculturalUnavailable ? clockNote : null}
           status={hos.calculable && !hosEff.break30.agriculturalUnavailable ? (hosEff.break30.breakRequired ? 'critical' : 'normal') : 'disabled'} icon={Coffee} />
-        <ClockCard label={t('hos.cycleLabel', { limit: hosEff.cycle.cycleLimit, days: hosEff.cycle.cycleDays })} value={hos.calculable && !hosEff.cycle.agriculturalUnavailable ? t('hos.hoursLeft', { hours: hosEff.cycle.cycleRemainingHours.toFixed(1) }) : '--'}
-          sublabel={hos.calculable && !hosEff.cycle.agriculturalUnavailable ? t('hos.usedBackTomorrow', { used: hosEff.cycle.cycleUsedHours.toFixed(1), back: hosEff.cycle.returningTomorrowHours.toFixed(1) }) : (hosEff.cycle.agriculturalUnavailable ? t('agricultural.clockUnavailableShort') : t('hos.unavailable'))}
-          note={clockNote && !hosEff.cycle.agriculturalUnavailable ? clockNote : null}
-          status={hos.calculable && !hosEff.cycle.agriculturalUnavailable ? clockStatus(hosEff.cycle.cycleRemainingHours * 3600000) : 'disabled'} icon={Gauge} />
+        <ClockCard label={t('hos.cycleLabel', { limit: hosEff.cycle.cycleLimit, days: hosEff.cycle.cycleDays })} value={cycleUsable ? t('hos.hoursLeft', { hours: hosEff.cycle.cycleRemainingHours.toFixed(1) }) : '--'}
+          sublabel={cycleUsable ? t('hos.usedBackTomorrow', { used: hosEff.cycle.cycleUsedHours.toFixed(1), back: hosEff.cycle.returningTomorrowHours.toFixed(1) }) : (hosEff.cycle.agriculturalUnavailable ? t('agricultural.clockUnavailableShort') : (hos.calculable && !historyComplete ? t('hos.cycleUnverified') : t('hos.unavailable')))}
+          note={clockNote && cycleUsable ? clockNote : null}
+          status={cycleUsable ? clockStatus(hosEff.cycle.cycleRemainingHours * 3600000) : 'disabled'} icon={Gauge} />
       </div>
 
       {restartProgress && (
@@ -432,6 +437,17 @@ export default function Today() {
           </div>
           <div className="text-xs text-muted-foreground mt-1">
             {t('today.restartStatus', { elapsed: fmtDur(restartProgress.elapsedMs), remaining: fmtDur(restartProgress.remainingMs), eta: fmtClock(restartProgress.estimatedCompletion, tz) })}
+          </div>
+        </div>
+      )}
+      {/* A COMPLETED qualifying 34-hour restart now restarts the cycle
+          accumulation in the engine — say so, otherwise the cycle balance
+          appearing to jump back to full looks like a calculation error. */}
+      {!restartProgress && cycleUsable && hosEff.cycle?.restartApplied && hosEff.cycle?.restartEnd && (
+        <div className="rounded-xl border border-border bg-card p-3 mb-3 flex items-start gap-2">
+          <RotateCcw className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />
+          <div className="text-xs text-muted-foreground">
+            {t('today.restartApplied', { time: fmtClock(hosEff.cycle.restartEnd, tz) })}
           </div>
         </div>
       )}

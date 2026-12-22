@@ -53,6 +53,7 @@
     "viewInspectionHistory": "Ver historial de inspecciones →",
     "restartInProgress": "Reinicio de 34 Horas en Progreso",
     "restartStatus": "Transcurrido {{elapsed}} · {{remaining}} restante · est. {{eta}}",
+    "restartApplied": "Reinicio de 34 horas aplicado — descanso calificado completado a las {{time}}. Las horas trabajadas antes ya no cuentan para el ciclo.",
     "splitSleeperActive": "Litera Dividida Activa",
     "splitSleeperAvailable": "Litera Dividida Disponible",
     "optional": "Opcional",
@@ -82,6 +83,7 @@
     "eightHourRule": "regla de 8 horas de conducción",
     "hoursLeft": "quedan {{hours}} hrs",
     "usedBackTomorrow": "{{used}} usadas · {{back}} disponibles mañana",
+    "cycleUnverified": "Ciclo no verificado — se necesita el historial previo",
     "noTourStarted": "Ninguna jornada iniciada aún"
   },
   "settings": {

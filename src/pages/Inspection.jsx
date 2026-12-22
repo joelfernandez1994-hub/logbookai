@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDriverData } from '@/hooks/useDriverData';
-import { getDailyGrid, computeHOS, hasSufficientCycleHistory, dateKeyInTz } from '@/lib/hosEngine';
+import { getDailyGrid, computeHOS, hasSufficientCycleHistory, dateKeyInTz, shiftDateKey } from '@/lib/hosEngine';
 import { deriveHosDisplay } from '@/lib/proposalValidation';
 import LogGraph from '@/components/LogGraph';
 import LogExportSheet from '@/components/LogExportSheet';
@@ -46,18 +46,18 @@ export default function Inspection() {
     })();
   }, []);
 
+  // The day strip walks CALENDAR dates, not now − n×24h: across a DST change
+  // 24-hour arithmetic can land on the same local date twice or skip one
+  // entirely, which is exactly how a day's log could vanish from the strip.
   const dayKeys = useMemo(() => {
     const keys = [];
-    for (let i = -7; i <= 0; i++) {
-      const d = new Date(Date.now() + i * 24 * 3600000);
-      keys.push(dateKeyInTz(d, tz));
-    }
+    const todayKey = dateKeyInTz(new Date(), tz);
+    for (let i = -7; i <= 0; i++) keys.push(shiftDateKey(todayKey, i));
     return keys;
   }, [tz]);
 
   const selectedKey = dayKeys[Math.max(0, Math.min(7, dayOffset + 7))];
   const grid = useMemo(() => getDailyGrid(events, selectedKey, tz), [events, selectedKey, tz]);
-  const historyComplete = useMemo(() => hasSufficientCycleHistory(events, cycleType, profile?.entered_prior_history, tz, grid.dayEnd), [events, cycleType, profile, tz, grid.dayEnd]);
   // Evaluate the CURRENT day as of NOW: a completed-day evaluation against
   // midnight marked every manual-mode day invalid the moment its last record
   // ended (the same trailing-gap coupling fixed in validateTimeline). Past
@@ -70,6 +70,11 @@ export default function Inspection() {
   // window (and the day's coverage validation) one day forward, which is why a
   // past day's recap could show an empty "tomorrow" row and a missing real one.
   const hosEvalNow = grid.isCurrent ? inspNow : new Date(grid.dayEnd.getTime() - 1);
+  // Same evaluation instant as the HOS calculation, so the sufficiency verdict
+  // and the cycle window can never describe different days.
+  const historyComplete = useMemo(
+    () => hasSufficientCycleHistory(events, cycleType, profile?.entered_prior_history, tz, hosEvalNow),
+    [events, cycleType, profile, tz, hosEvalNow]);
   const hosForDay = useMemo(() => computeHOS(events, cycleType, tz, hosEvalNow, { historyComplete }), [events, cycleType, tz, hosEvalNow, historyComplete]);
   const hosDisplay = useMemo(() => deriveHosDisplay(hosForDay, historyComplete), [hosForDay, historyComplete]);
   // Agricultural claims: same shared availability determination as Today and
